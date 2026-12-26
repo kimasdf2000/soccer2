@@ -38,6 +38,18 @@ export class Stadium {
   public group: THREE.Group;
   private leftGoalNet!: THREE.Group;
   private rightGoalNet!: THREE.Group;
+  // Independent HOME (left) goal materials for Goalkeeper behind-goal see-through cutaway
+  private leftGoalPostMat!: THREE.MeshStandardMaterial;
+  private leftGoalCrossbarMat!: THREE.MeshStandardMaterial;
+  private leftGoalStanchionMat!: THREE.MeshStandardMaterial;
+  private leftGoalRearBarMat!: THREE.MeshStandardMaterial;
+  private leftGoalBackNetMat!: THREE.MeshBasicMaterial;
+  private leftGoalTopNetMat!: THREE.MeshBasicMaterial;
+  private leftGoalSideNetMat!: THREE.MeshBasicMaterial;
+  private leftGoalBackNetMesh!: THREE.Mesh;
+  private leftGoalTopNetMesh!: THREE.Mesh;
+  private leftGoalRearFrameMeshes: THREE.Mesh[] = [];
+  private homeGoalSeeThroughAlpha: number = 0;
   private adTexture!: THREE.CanvasTexture;
   private crowdTorsoMesh!: THREE.InstancedMesh;
   private crowdHeadMesh!: THREE.InstancedMesh;
@@ -253,6 +265,59 @@ export class Stadium {
     if (this.particleMesh.instanceColor) {
       this.particleMesh.instanceColor.needsUpdate = true;
     }
+  }
+
+  /**
+   * Dynamically fades the HOME (left) goal net, rear stanchions, and crossbar
+   * when the camera is behind the goal (e.g. Goalkeeper GK_BEHIND view),
+   * keeping vertical goalposts semi-visible as clean goal-edge landmarks.
+   */
+  public updateHomeGoalVisibility(
+    cameraPos: THREE.Vector3,
+    dt: number,
+    forceSeeThrough: boolean = false
+  ): void {
+    const isBehindHomeGoal =
+      forceSeeThrough ||
+      (cameraPos.x < -Stadium.HALF_LENGTH + 0.6 && Math.abs(cameraPos.z) < 16.5);
+    const target = isBehindHomeGoal ? 1 : 0;
+    this.homeGoalSeeThroughAlpha = THREE.MathUtils.lerp(
+      this.homeGoalSeeThroughAlpha,
+      target,
+      Math.min(1, dt * 10)
+    );
+    const a = this.homeGoalSeeThroughAlpha;
+
+    // Back & Top net panels fade completely out so there is zero mesh haze in front of the lens
+    const backTopOpacity = THREE.MathUtils.lerp(0.86, 0.0, a);
+    this.leftGoalBackNetMat.opacity = backTopOpacity;
+    this.leftGoalTopNetMat.opacity = backTopOpacity;
+    this.leftGoalBackNetMesh.visible = backTopOpacity > 0.03;
+    this.leftGoalTopNetMesh.visible = backTopOpacity > 0.03;
+
+    // Side nets soften to a subtle peripheral frame
+    this.leftGoalSideNetMat.opacity = THREE.MathUtils.lerp(0.86, 0.18, a);
+
+    // Rear stanchion poles & ground net bars vanish behind the camera
+    const stanchionOpacity = THREE.MathUtils.lerp(1.0, 0.0, a);
+    this.leftGoalStanchionMat.opacity = stanchionOpacity;
+    this.leftGoalStanchionMat.depthWrite = stanchionOpacity > 0.6;
+    const rearBarOpacity = THREE.MathUtils.lerp(1.0, 0.06, a);
+    this.leftGoalRearBarMat.opacity = rearBarOpacity;
+    this.leftGoalRearBarMat.depthWrite = rearBarOpacity > 0.6;
+    for (const m of this.leftGoalRearFrameMeshes) {
+      m.visible = stanchionOpacity > 0.04;
+    }
+
+    // Crossbar becomes a faint translucent guide so top-corner shots are never obscured
+    const crossbarOpacity = THREE.MathUtils.lerp(1.0, 0.16, a);
+    this.leftGoalCrossbarMat.opacity = crossbarOpacity;
+    this.leftGoalCrossbarMat.depthWrite = crossbarOpacity > 0.6;
+
+    // Vertical left & right posts remain clearly visible (0.70) so the GK can judge goal width accurately
+    const postOpacity = THREE.MathUtils.lerp(1.0, 0.7, a);
+    this.leftGoalPostMat.opacity = postOpacity;
+    this.leftGoalPostMat.depthWrite = postOpacity > 0.85;
   }
 
   public update(dt: number): void {
@@ -711,15 +776,45 @@ export class Stadium {
   }
 
   private buildGoals(): void {
-    const postMat = new THREE.MeshStandardMaterial({
+    const rightPostMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       roughness: 0.16,
       metalness: 0.48
     });
-    const stanchionMat = new THREE.MeshStandardMaterial({
+    const rightStanchionMat = new THREE.MeshStandardMaterial({
       color: 0x334155,
       roughness: 0.4,
       metalness: 0.65
+    });
+
+    // Dedicated transparent-ready materials for the HOME (left) goal cutaway in GK view
+    this.leftGoalPostMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.16,
+      metalness: 0.48,
+      transparent: true,
+      opacity: 1.0
+    });
+    this.leftGoalCrossbarMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.16,
+      metalness: 0.48,
+      transparent: true,
+      opacity: 1.0
+    });
+    this.leftGoalStanchionMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      roughness: 0.4,
+      metalness: 0.65,
+      transparent: true,
+      opacity: 1.0
+    });
+    this.leftGoalRearBarMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.16,
+      metalness: 0.48,
+      transparent: true,
+      opacity: 1.0
     });
 
     const makeNetMat = (repX: number, repY: number) => {
@@ -734,17 +829,30 @@ export class Stadium {
       });
     };
 
-    const backNetMat = makeNetMat(11, 4);
-    const topNetMat = makeNetMat(11, 3.5);
-    const sideNetMat = makeNetMat(3.5, 4);
+    const rightBackNetMat = makeNetMat(11, 4);
+    const rightTopNetMat = makeNetMat(11, 3.5);
+    const rightSideNetMat = makeNetMat(3.5, 4);
+
+    this.leftGoalBackNetMat = makeNetMat(11, 4);
+    this.leftGoalTopNetMat = makeNetMat(11, 3.5);
+    this.leftGoalSideNetMat = makeNetMat(3.5, 4);
 
     const createGoal = (side: -1 | 1): THREE.Group => {
+      const isLeft = side === -1;
       const goalGroup = new THREE.Group();
       const xGoal = side * Stadium.HALF_LENGTH;
       const hw = Stadium.GOAL_HALF_WIDTH;
       const h = Stadium.GOAL_HEIGHT;
       const absDepth = Stadium.GOAL_DEPTH;
       const depth = absDepth * side;
+
+      const postMat = isLeft ? this.leftGoalPostMat : rightPostMat;
+      const crossbarMat = isLeft ? this.leftGoalCrossbarMat : rightPostMat;
+      const stanchionMat = isLeft ? this.leftGoalStanchionMat : rightStanchionMat;
+      const rearBarMat = isLeft ? this.leftGoalRearBarMat : rightPostMat;
+      const backNetMat = isLeft ? this.leftGoalBackNetMat : rightBackNetMat;
+      const topNetMat = isLeft ? this.leftGoalTopNetMat : rightTopNetMat;
+      const sideNetMat = isLeft ? this.leftGoalSideNetMat : rightSideNetMat;
 
       const postGeo = new THREE.CylinderGeometry(0.135, 0.135, h, 16);
       const leftPost = new THREE.Mesh(postGeo, postMat);
@@ -757,7 +865,7 @@ export class Stadium {
 
       const crossbarGeo = new THREE.CylinderGeometry(0.135, 0.135, hw * 2 + 0.27, 16);
       crossbarGeo.rotateX(Math.PI / 2);
-      const crossbar = new THREE.Mesh(crossbarGeo, postMat);
+      const crossbar = new THREE.Mesh(crossbarGeo, crossbarMat);
       crossbar.position.set(xGoal, h, 0);
       crossbar.castShadow = true;
 
@@ -774,18 +882,24 @@ export class Stadium {
 
         const botSupport = new THREE.Mesh(
           new THREE.CylinderGeometry(0.055, 0.055, absDepth, 8),
-          postMat
+          rearBarMat
         );
         botSupport.rotation.z = Math.PI / 2;
         botSupport.position.set(xGoal + depth / 2, 0.05, zSide);
+        if (isLeft) {
+          this.leftGoalRearFrameMeshes.push(rearPole, topSupport, botSupport);
+        }
         goalGroup.add(rearPole, topSupport, botSupport);
       });
       const rearGroundBar = new THREE.Mesh(
         new THREE.CylinderGeometry(0.06, 0.06, hw * 2, 10),
-        postMat
+        rearBarMat
       );
       rearGroundBar.rotation.x = Math.PI / 2;
       rearGroundBar.position.set(xGoal + depth, 0.05, 0);
+      if (isLeft) {
+        this.leftGoalRearFrameMeshes.push(rearGroundBar);
+      }
       goalGroup.add(rearGroundBar);
 
       // Woven Hexagonal Net Panels (pivoted around goal center for goal ripple animation)
@@ -805,6 +919,11 @@ export class Stadium {
 
       const rightSidePanel = new THREE.Mesh(new THREE.PlaneGeometry(absDepth, h), sideNetMat);
       rightSidePanel.position.set(0, 0, hw);
+
+      if (isLeft) {
+        this.leftGoalBackNetMesh = backPanel;
+        this.leftGoalTopNetMesh = topPanel;
+      }
 
       netRoot.add(backPanel, topPanel, leftSidePanel, rightSidePanel);
       goalGroup.add(leftPost, rightPost, crossbar, netRoot);

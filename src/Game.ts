@@ -5622,7 +5622,10 @@ export class Game {
         1.5,
         (focus.z + this.referee.position.z) * 0.5
       );
-    } else if (this.matchState === 'FREE_KICK_SETUP' || this.matchState === 'CORNER_KICK_SETUP') {
+    } else if (
+      (this.matchState === 'FREE_KICK_SETUP' || this.matchState === 'CORNER_KICK_SETUP') &&
+      !(this.userRole === 'GOALKEEPER' && this.setPieceTeam === 'AWAY' && this.cameraMode === 'GK_BEHIND')
+    ) {
       const dir = new THREE.Vector3(Math.sin(this.setPieceAimYaw), 0, Math.cos(this.setPieceAimYaw));
       this.camPosTarget.set(
         this.ball.position.x - dir.x * 8.2,
@@ -5631,21 +5634,31 @@ export class Game {
       );
       const goalX = this.setPieceTeam === 'HOME' ? Stadium.HALF_LENGTH : -Stadium.HALF_LENGTH;
       this.camLookTarget.set(goalX, 2.2, 0);
-    } else if (this.matchState === 'PENALTY_SETUP' || this.matchState === 'PENALTY_PLAY') {
+    } else if (
+      (this.matchState === 'PENALTY_SETUP' || this.matchState === 'PENALTY_PLAY') &&
+      !(this.userRole === 'GOALKEEPER' && this.setPieceTeam === 'AWAY' && this.cameraMode === 'GK_BEHIND')
+    ) {
       const dirX = this.setPieceTeam === 'HOME' ? 1 : -1;
       this.camPosTarget.set(this.ball.position.x - dirX * 9.2, 3.6, 0);
       this.camLookTarget.set(this.ball.position.x + dirX * 12, 1.8, this.setPieceAimZ * 0.35);
     } else if (this.cameraMode === 'GK_BEHIND') {
+      // Unobstructed elevated Pro-Clubs Goalkeeper Camera (sits cleanly ABOVE the 3.45m crossbar + goal cutaway)
       const gk = this.getHomeGoalkeeper();
+      const gkX = gk ? gk.position.x : -Stadium.HALF_LENGTH + 1.4;
       const gkZ = gk ? gk.position.z : 0;
-      const ballFar = this.ball.position.x > 8;
-      const camY = ballFar ? 6.4 : 3.55;
-      const camX = ballFar ? -Stadium.HALF_LENGTH - 7.2 : -Stadium.HALF_LENGTH - 5.4;
-      this.camPosTarget.set(camX, camY, THREE.MathUtils.clamp(gkZ * 0.55, -5.5, 5.5));
+      const ballProgress = THREE.MathUtils.clamp((this.ball.position.x + 28) / 48, 0, 1);
+      const camY = THREE.MathUtils.lerp(4.95, 7.15, ballProgress);
+      const camX = THREE.MathUtils.clamp(
+        Math.min(gkX - 4.9, -Stadium.HALF_LENGTH - 3.6 - ballProgress * 2.1),
+        -Stadium.HALF_LENGTH - 6.2,
+        -Stadium.HALF_LENGTH - 3.4
+      );
+      const camZ = THREE.MathUtils.clamp(gkZ * 0.65 + this.ball.position.z * 0.08, -6.2, 6.2);
+      this.camPosTarget.set(camX, camY, camZ);
       this.camLookTarget.set(
-        Math.max(-Stadium.HALF_LENGTH + 14, this.ball.position.x * 0.85),
-        ballFar ? 1.5 : 1.15,
-        this.ball.position.z * 0.72
+        Math.max(gkX + 10.5, this.ball.position.x * 0.82 + gkX * 0.18),
+        THREE.MathUtils.lerp(1.05, 1.55, ballProgress),
+        THREE.MathUtils.clamp(this.ball.position.z * 0.72, -24, 24)
       );
     } else if (this.cameraMode === 'REF_FOLLOW') {
       const rp = this.referee.position;
@@ -5703,6 +5716,16 @@ export class Game {
     this.camera.position.lerp(this.camPosTarget, Math.min(1, dt * 6.5));
     this.currentCamLook.lerp(this.camLookTarget, Math.min(1, dt * 8.5));
     this.camera.lookAt(this.currentCamLook);
+
+    // Dynamically fade HOME goal net, rear supports & crossbar whenever camera is behind/looking through the goal
+    const isGkViewActive =
+      this.cameraMode === 'GK_BEHIND' &&
+      this.matchState !== 'GOAL_CELEBRATION' &&
+      this.matchState !== 'REPLAY_PLAYBACK' &&
+      this.matchState !== 'TROPHY_CELEBRATION' &&
+      this.matchState !== 'FOUL_CINEMATIC' &&
+      this.matchState !== 'VAR_REVIEW';
+    this.stadium.updateHomeGoalVisibility(this.camera.position, dt, isGkViewActive);
   }
 
   public cycleCameraMode(): CameraMode {
