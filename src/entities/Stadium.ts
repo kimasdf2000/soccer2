@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { WeatherCondition } from '../types';
 
 interface CrowdMemberData {
   x: number;
@@ -64,6 +65,15 @@ export class Stadium {
   public challengeRingsGroup: THREE.Group;
   public trophyGroup: THREE.Group;
 
+  // Weather & Precipitation Visuals
+  public currentWeather: WeatherCondition = 'NIGHT_CLEAR';
+  private skyCanvas!: HTMLCanvasElement;
+  private skyTex!: THREE.CanvasTexture;
+  private pitchMat!: THREE.MeshStandardMaterial;
+  private precipPoints!: THREE.Points;
+  private precipPositions!: Float32Array;
+  private readonly precipCount: number = 720;
+
   constructor(scene: THREE.Scene) {
     this.group = new THREE.Group();
     this.sprayGroup = new THREE.Group();
@@ -77,6 +87,7 @@ export class Stadium {
     this.buildAdBoardsAndStands();
     this.buildFloodlights();
     this.initParticleSystem();
+    this.initPrecipitationSystem();
 
     // 1. Vanishing Spray Foam Meshes
     const foamMat = new THREE.MeshBasicMaterial({
@@ -249,6 +260,7 @@ export class Stadium {
       this.adTexture.offset.x = (this.adTexture.offset.x + dt * 0.032) % 1;
     }
     this.updateParticles(dt);
+    this.updatePrecipitation(dt);
 
     if (this.sprayTimer > 0) {
       this.sprayTimer = Math.max(0, this.sprayTimer - dt);
@@ -325,36 +337,189 @@ export class Stadium {
   }
 
   private buildSkyDome(): void {
-    const skyCanvas = document.createElement('canvas');
-    skyCanvas.width = 512;
-    skyCanvas.height = 256;
-    const ctx = skyCanvas.getContext('2d')!;
+    this.skyCanvas = document.createElement('canvas');
+    this.skyCanvas.width = 512;
+    this.skyCanvas.height = 256;
+    this.skyTex = new THREE.CanvasTexture(this.skyCanvas);
+    this.paintSkyForWeather('NIGHT_CLEAR');
 
-    const grad = ctx.createLinearGradient(0, 0, 0, 256);
-    grad.addColorStop(0, '#030712');
-    grad.addColorStop(0.45, '#09152b');
-    grad.addColorStop(0.75, '#132a4f');
-    grad.addColorStop(1, '#1e3a8a');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 512, 256);
-
-    // Subtle crisp night stars in upper hemisphere
-    for (let i = 0; i < 140; i++) {
-      const sx = Math.random() * 512;
-      const sy = Math.random() * 125;
-      const r = 0.6 + Math.random() * 1.1;
-      ctx.fillStyle = `rgba(240, 249, 255, ${0.35 + Math.random() * 0.55})`;
-      ctx.beginPath();
-      ctx.arc(sx, sy, r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    const skyTex = new THREE.CanvasTexture(skyCanvas);
     const skyMesh = new THREE.Mesh(
       new THREE.SphereGeometry(215, 28, 18),
-      new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false })
+      new THREE.MeshBasicMaterial({ map: this.skyTex, side: THREE.BackSide, fog: false })
     );
     this.group.add(skyMesh);
+  }
+
+  private paintSkyForWeather(weather: WeatherCondition): void {
+    const ctx = this.skyCanvas.getContext('2d')!;
+    const grad = ctx.createLinearGradient(0, 0, 0, 256);
+
+    if (weather === 'DAY_SUNNY') {
+      grad.addColorStop(0, '#0284c7');
+      grad.addColorStop(0.48, '#38bdf8');
+      grad.addColorStop(0.82, '#bae6fd');
+      grad.addColorStop(1, '#e0f2fe');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 512, 256);
+      // Soft daytime clouds
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
+      for (let i = 0; i < 18; i++) {
+        ctx.beginPath();
+        ctx.ellipse((i * 73) % 512, 42 + (i % 5) * 18, 34 + (i % 3) * 14, 9, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (weather === 'RAIN') {
+      grad.addColorStop(0, '#090d16');
+      grad.addColorStop(0.5, '#1e293b');
+      grad.addColorStop(1, '#334155');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 512, 256);
+    } else if (weather === 'SNOW') {
+      grad.addColorStop(0, '#1e293b');
+      grad.addColorStop(0.55, '#475569');
+      grad.addColorStop(1, '#94a3b8');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 512, 256);
+    } else if (weather === 'WINDY') {
+      grad.addColorStop(0, '#0f172a');
+      grad.addColorStop(0.45, '#1d4ed8');
+      grad.addColorStop(0.85, '#fb923c');
+      grad.addColorStop(1, '#fde047');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 512, 256);
+    } else {
+      grad.addColorStop(0, '#030712');
+      grad.addColorStop(0.45, '#09152b');
+      grad.addColorStop(0.75, '#132a4f');
+      grad.addColorStop(1, '#1e3a8a');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 512, 256);
+
+      for (let i = 0; i < 140; i++) {
+        const sx = Math.random() * 512;
+        const sy = Math.random() * 125;
+        const r = 0.6 + Math.random() * 1.1;
+        ctx.fillStyle = `rgba(240, 249, 255, ${0.35 + Math.random() * 0.55})`;
+        ctx.beginPath();
+        ctx.arc(sx, sy, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    this.skyTex.needsUpdate = true;
+  }
+
+  private initPrecipitationSystem(): void {
+    const geo = new THREE.BufferGeometry();
+    this.precipPositions = new Float32Array(this.precipCount * 3);
+    for (let i = 0; i < this.precipCount; i++) {
+      this.precipPositions[i * 3] = (Math.random() - 0.5) * 124;
+      this.precipPositions[i * 3 + 1] = Math.random() * 28;
+      this.precipPositions[i * 3 + 2] = (Math.random() - 0.5) * 84;
+    }
+    geo.setAttribute('position', new THREE.BufferAttribute(this.precipPositions, 3));
+    const mat = new THREE.PointsMaterial({
+      color: 0xbae6fd,
+      size: 0.24,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false
+    });
+    this.precipPoints = new THREE.Points(geo, mat);
+    this.precipPoints.visible = false;
+    this.group.add(this.precipPoints);
+  }
+
+  private updatePrecipitation(dt: number): void {
+    if (!this.precipPoints || !this.precipPoints.visible) return;
+    const isRain = this.currentWeather === 'RAIN';
+    const isSnow = this.currentWeather === 'SNOW';
+    const fallY = isRain ? -34.0 : isSnow ? -5.8 : -2.2;
+    const driftZ = isRain ? -4.5 : isSnow ? Math.sin(performance.now() * 0.0015) * 2.5 : 16.5;
+    const driftX = this.currentWeather === 'WINDY' ? 12.0 : 1.2;
+
+    for (let i = 0; i < this.precipCount; i++) {
+      const ix = i * 3;
+      this.precipPositions[ix] += driftX * dt;
+      this.precipPositions[ix + 1] += fallY * dt;
+      this.precipPositions[ix + 2] += driftZ * dt;
+
+      if (this.precipPositions[ix + 1] < 0.1) {
+        this.precipPositions[ix + 1] = 26 + Math.random() * 3;
+        this.precipPositions[ix] = (Math.random() - 0.5) * 124;
+        this.precipPositions[ix + 2] = (Math.random() - 0.5) * 84;
+      }
+      if (this.precipPositions[ix] > 62) this.precipPositions[ix] = -62;
+      if (this.precipPositions[ix + 2] > 42) this.precipPositions[ix + 2] = -42;
+      if (this.precipPositions[ix + 2] < -42) this.precipPositions[ix + 2] = 42;
+    }
+    (this.precipPoints.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+  }
+
+  public setWeatherCondition(
+    weather: WeatherCondition,
+    scene: THREE.Scene,
+    sunLight?: THREE.DirectionalLight,
+    hemiLight?: THREE.HemisphereLight
+  ): void {
+    this.currentWeather = weather;
+    this.paintSkyForWeather(weather);
+
+    const pMat = this.precipPoints.material as THREE.PointsMaterial;
+    if (weather === 'RAIN') {
+      this.precipPoints.visible = true;
+      pMat.color.setHex(0x93c5fd);
+      pMat.size = 0.22;
+      pMat.opacity = 0.68;
+      this.pitchMat.roughness = 0.42;
+      this.pitchMat.metalness = 0.14;
+      this.pitchMat.color.setHex(0xd1fae5);
+      scene.background = new THREE.Color(0x0f172a);
+      scene.fog = new THREE.FogExp2(0x1e293b, 0.0042);
+      if (sunLight) sunLight.intensity = 1.25;
+      if (hemiLight) hemiLight.intensity = 0.72;
+    } else if (weather === 'SNOW') {
+      this.precipPoints.visible = true;
+      pMat.color.setHex(0xffffff);
+      pMat.size = 0.36;
+      pMat.opacity = 0.88;
+      this.pitchMat.roughness = 0.96;
+      this.pitchMat.metalness = 0.02;
+      this.pitchMat.color.setHex(0xe2e8f0);
+      scene.background = new THREE.Color(0x334155);
+      scene.fog = new THREE.FogExp2(0x475569, 0.0038);
+      if (sunLight) sunLight.intensity = 1.45;
+      if (hemiLight) hemiLight.intensity = 0.98;
+    } else if (weather === 'DAY_SUNNY') {
+      this.precipPoints.visible = false;
+      this.pitchMat.roughness = 0.88;
+      this.pitchMat.metalness = 0.04;
+      this.pitchMat.color.setHex(0xffffff);
+      scene.background = new THREE.Color(0x38bdf8);
+      scene.fog = new THREE.FogExp2(0xbae6fd, 0.0016);
+      if (sunLight) sunLight.intensity = 2.05;
+      if (hemiLight) hemiLight.intensity = 1.05;
+    } else if (weather === 'WINDY') {
+      this.precipPoints.visible = true;
+      pMat.color.setHex(0xfef08a);
+      pMat.size = 0.18;
+      pMat.opacity = 0.45;
+      this.pitchMat.roughness = 0.9;
+      this.pitchMat.metalness = 0.04;
+      this.pitchMat.color.setHex(0xfef9c3);
+      scene.background = new THREE.Color(0x1e293b);
+      scene.fog = new THREE.FogExp2(0x1e3a8a, 0.0024);
+      if (sunLight) sunLight.intensity = 1.8;
+      if (hemiLight) hemiLight.intensity = 0.9;
+    } else {
+      this.precipPoints.visible = false;
+      this.pitchMat.roughness = 0.92;
+      this.pitchMat.metalness = 0.04;
+      this.pitchMat.color.setHex(0xffffff);
+      scene.background = new THREE.Color(0x071124);
+      scene.fog = new THREE.FogExp2(0x08152b, 0.0026);
+      if (sunLight) sunLight.intensity = 1.75;
+      if (hemiLight) hemiLight.intensity = 0.88;
+    }
   }
 
   private buildPitch(): void {
@@ -506,13 +671,13 @@ export class Stadium {
 
     const pitchGeo = new THREE.PlaneGeometry(totalLength, totalWidth);
     pitchGeo.rotateX(-Math.PI / 2);
-    const pitchMat = new THREE.MeshStandardMaterial({
+    this.pitchMat = new THREE.MeshStandardMaterial({
       map: pitchTex,
       roughnessMap: roughTex,
       roughness: 0.92,
       metalness: 0.04
     });
-    const pitchMesh = new THREE.Mesh(pitchGeo, pitchMat);
+    const pitchMesh = new THREE.Mesh(pitchGeo, this.pitchMat);
     pitchMesh.receiveShadow = true;
     this.group.add(pitchMesh);
   }

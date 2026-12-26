@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { PassType, WorldCupBallConfig, WorldCupBallId } from '../types';
+import { PassType, WeatherCondition, WorldCupBallConfig, WorldCupBallId } from '../types';
 
 export const WORLD_CUP_BALLS: Record<WorldCupBallId, WorldCupBallConfig> = {
   trionda_26: {
@@ -1941,8 +1941,18 @@ export class WorldCupBall {
           this.velocity.y = 0;
         }
 
-        // Grass rolling friction (smoother zip for dedicated Ground Passes!)
-        const dragBase = this.passType === 'GROUND' ? 0.48 : 0.28;
+        // Grass rolling friction (adjusted for wet RAIN skid vs SNOW drag!)
+        const bounceFactor =
+          this.weatherCondition === 'RAIN' ? 0.46 : this.weatherCondition === 'SNOW' ? 0.42 : 0.56;
+        if (this.velocity.y > 0) {
+          this.velocity.y = (this.velocity.y / 0.56) * bounceFactor;
+        }
+        let dragBase = this.passType === 'GROUND' ? 0.48 : 0.28;
+        if (this.weatherCondition === 'RAIN') {
+          dragBase = this.passType === 'GROUND' ? 0.68 : 0.45; // Wet pitch skids faster!
+        } else if (this.weatherCondition === 'SNOW') {
+          dragBase = this.passType === 'GROUND' ? 0.34 : 0.19; // Snow slows rolling ball!
+        }
         const groundDrag = Math.pow(dragBase, dt);
         this.velocity.x *= groundDrag;
         this.velocity.z *= groundDrag;
@@ -2194,5 +2204,84 @@ export class WorldCupBall {
     this.targetReticle.lookAt(startPos.x, this.targetReticle.position.y, startPos.z);
 
     return landingPoint;
+  }
+
+  public weatherCondition: WeatherCondition = 'NIGHT_CLEAR';
+
+  /**
+   * Integrates Magnus spin curve, wind force, air drag, and gravity to accurately predict
+   * where an incoming shot will cross `x = goalX` (for Goalkeeper Shot Target Ring!).
+   */
+  public predictGoalPlaneIntersection(
+    goalX: number
+  ): { y: number; z: number; t: number; isKnuckle: boolean; knuckleFactor: number } | null {
+    if (this.ownerId !== null) return null;
+    const movingTowardLeftGoal = goalX < 0 && this.velocity.x < -6.5 && this.position.x > goalX;
+    const movingTowardRightGoal = goalX > 0 && this.velocity.x > 6.5 && this.position.x < goalX;
+    if (!movingTowardLeftGoal && !movingTowardRightGoal) return null;
+
+    const cfg = this.getConfig();
+    const isKnuckle =
+      this.isKnuckleShot ||
+      (this.velocity.length() > 16 && Math.abs(this.spin.y) <= 0.08 && cfg.knuckleFactor > 1.0);
+
+    const simPos = this.position.clone();
+    const simVel = this.velocity.clone();
+    let simSpinY = this.spin.y;
+    const stepDt = 0.025;
+    const gravity = 21.5;
+    let elapsed = 0;
+
+    for (let i = 0; i < 95; i++) {
+      const prevX = simPos.x;
+      const prevY = simPos.y;
+      const prevZ = simPos.z;
+
+      if (simPos.y > this.radius || simVel.y > 0) {
+        simVel.y -= gravity * stepDt;
+        simVel.x += this.windForce.x * stepDt;
+        simVel.z += this.windForce.z * stepDt;
+        if (Math.abs(simSpinY) > 0.08 && !isKnuckle) {
+          simVel.x += -simSpinY * simVel.z * 0.085 * stepDt;
+          simVel.z += simSpinY * simVel.x * 0.085 * stepDt;
+        } else if (isKnuckle && simVel.y < 3.5) {
+          simVel.y -= 5.4 * cfg.knuckleFactor * stepDt;
+        }
+        const airDrag = Math.pow(isKnuckle ? 0.88 : 0.82, stepDt);
+        simVel.x *= airDrag;
+        simVel.z *= airDrag;
+      } else {
+        const gDrag = Math.pow(this.weatherCondition === 'RAIN' ? 0.45 : 0.28, stepDt);
+        simVel.x *= gDrag;
+        simVel.z *= gDrag;
+      }
+
+      simPos.addScaledVector(simVel, stepDt);
+      if (simPos.y <= this.radius) {
+        simPos.y = this.radius;
+        if (simVel.y < -1.8) simVel.y = -simVel.y * 0.48;
+        else simVel.y = 0;
+      }
+      simSpinY *= Math.pow(0.55, stepDt);
+      elapsed += stepDt;
+
+      const crossed =
+        (goalX < 0 && prevX >= goalX && simPos.x <= goalX) ||
+        (goalX > 0 && prevX <= goalX && simPos.x >= goalX);
+      if (crossed) {
+        const denom = Math.abs(simPos.x - prevX) || 1;
+        const alpha = Math.abs(goalX - prevX) / denom;
+        const hitY = THREE.MathUtils.lerp(prevY, simPos.y, alpha);
+        const hitZ = THREE.MathUtils.lerp(prevZ, simPos.z, alpha);
+        return {
+          y: Math.max(0.32, hitY),
+          z: hitZ,
+          t: elapsed,
+          isKnuckle,
+          knuckleFactor: cfg.knuckleFactor
+        };
+      }
+    }
+    return null;
   }
 }

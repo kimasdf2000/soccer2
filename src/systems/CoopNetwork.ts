@@ -1,11 +1,14 @@
 import Peer, { DataConnection } from 'peerjs';
 import {
   ControllerSlot,
+  CoopPlayMode,
   DifficultyLevel,
+  FormationPreset,
   GameMode,
   HeaderStyle,
   MatchState,
   TacticalStance,
+  WeatherCondition,
   WorldCupBallId
 } from '../types';
 import { SerializedGuestInput } from './TouchController';
@@ -22,6 +25,9 @@ export interface CoopInitPayload {
   halfDurationSec: number;
   gameMode: GameMode;
   difficulty: DifficultyLevel;
+  coopMode?: CoopPlayMode;
+  weather?: WeatherCondition;
+  formation?: FormationPreset;
 }
 
 export interface CoopPlayerSnap {
@@ -62,6 +68,7 @@ export interface CoopStateSnapshot {
   aRC: number;
   stance: TacticalStance;
   diff: DifficultyLevel;
+  weather?: WeatherCondition;
   ballId: WorldCupBallId;
   bx: number;
   by: number;

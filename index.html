@@ -66,6 +66,9 @@
         <button class="q-btn q-pause" id="btn-quick-pause" title="게임 일시정지 / 재개 (단축키: P 또는 ESC)">
           ⏸️ 일시정지
         </button>
+        <button class="q-btn q-role" id="btn-quick-role" title="역할 즉시 전환 (선수 → 골키퍼 → 심판)">
+          ⚽ 선수
+        </button>
         <button class="q-btn q-gk-ff hidden" id="btn-gk-fastfwd" title="공이 상대 진영에 있을 때 2배속 빠른 진행 ON/OFF">
           ⚡ 2x 대기스킵 OFF
         </button>
@@ -213,6 +216,9 @@
         <button type="button" class="ref-btn ref-btn-var" data-ref-call="VAR" id="btn-ref-var">
           📺 VAR 판독
         </button>
+        <button type="button" class="ref-btn ref-btn-cam hidden" id="btn-ref-var-angle">
+          🎥 VAR 앵글: 측면
+        </button>
         <button type="button" class="ref-btn ref-btn-resume hidden" data-ref-call="RESUME" id="btn-ref-resume">
           ❌ 노파울(재개)
         </button>
@@ -341,13 +347,16 @@
           <button id="btn-close-lobby" class="lobby-close-btn" title="닫기">✕</button>
         </div>
 
+        <!-- Local Career Trophy & Best Records Bar -->
+        <div id="career-stats-bar" class="career-stats-bar"></div>
+
         <div class="lobby-grid">
           <!-- Mode, Team Selection & Format -->
           <div class="lobby-section">
-            <h3>1. 게임 모드 & 국가대표 팀 & 인원수 선택</h3>
+            <h3>1. 게임 모드 & 국가대표 팀 & 역할·전술 옵션</h3>
 
             <div class="format-row" style="margin-bottom: 12px">
-              <label>게임 모드 선택 (4종 모드 지원)</label>
+              <label>게임 모드 선택 (5종 모드 지원 — 골키퍼 세이브 챌린지 추가!)</label>
               <div class="mode-grid" id="game-mode-group">
                 <button type="button" class="mode-btn active" data-mode="EXHIBITION">
                   ⚽ 일반 친선 매치
@@ -364,6 +373,10 @@
                 <button type="button" class="mode-btn" data-mode="FREE_KICK_CHALLENGE">
                   🎯 프리킥 챌린지 모드
                   <span>풍속·수비벽·골문 타겟 링 아케이드</span>
+                </button>
+                <button type="button" class="mode-btn mode-btn-wide" data-mode="GK_SAVE_CHALLENGE">
+                  🧤 골키퍼 세이브 챌린지 모드 (NEW!)
+                  <span>대기 0초! 중거리·커브·자불라니 무회전·크로스 헤딩·1:1·PK 10연속 선방 아케이드</span>
                 </button>
               </div>
             </div>
@@ -412,12 +425,31 @@
               </div>
             </div>
 
+            <div class="format-dual-row">
+              <div class="format-row">
+                <label>경기 인원 구성</label>
+                <div class="segmented-group" id="team-size-group">
+                  <button type="button" class="seg-btn" data-size="5">5 vs 5</button>
+                  <button type="button" class="seg-btn active" data-size="7">7 vs 7 ★</button>
+                  <button type="button" class="seg-btn" data-size="11">11 vs 11</button>
+                </div>
+              </div>
+              <div class="format-row">
+                <label>⏱️ 하프 경기 시간</label>
+                <div class="segmented-group" id="match-duration-group">
+                  <button type="button" class="seg-btn" data-dur="60">⚡ 1분 스피드</button>
+                  <button type="button" class="seg-btn active" data-dur="180">⚽ 3분 표준</button>
+                  <button type="button" class="seg-btn" data-dur="300">🏆 5분 풀매치</button>
+                </div>
+              </div>
+            </div>
+
             <div class="format-row" style="margin-bottom: 10px">
-              <label>경기 인원 구성 (태블릿 추천: 7 vs 7)</label>
-              <div class="segmented-group" id="team-size-group">
-                <button type="button" class="seg-btn" data-size="5">5 vs 5 (스피드)</button>
-                <button type="button" class="seg-btn active" data-size="7">7 vs 7 (태블릿 추천 ★)</button>
-                <button type="button" class="seg-btn" data-size="11">11 vs 11 (정규 매치)</button>
+              <label>📐 팀 포메이션 프리셋</label>
+              <div class="segmented-group" id="formation-group">
+                <button type="button" class="seg-btn active" data-form="BALANCED_433">⚖️ 4-3-3 밸런스</button>
+                <button type="button" class="seg-btn" data-form="COUNTER_442">⚡ 4-4-2 역습</button>
+                <button type="button" class="seg-btn" data-form="ATTACK_343">🔥 3-4-3 총공격</button>
               </div>
             </div>
 
@@ -433,6 +465,23 @@
               </div>
             </div>
 
+            <div class="format-dual-row">
+              <div class="format-row">
+                <label>🌟 스타 에이스 1인 고정 (콜플레이)</label>
+                <div class="segmented-group" id="ace-lock-group">
+                  <button type="button" class="seg-btn active" data-acelock="OFF">🔄 자동 전환</button>
+                  <button type="button" class="seg-btn" data-acelock="ON">🌟 에이스 고정</button>
+                </div>
+              </div>
+              <div class="format-row">
+                <label>✋ 핸드볼 반칙 & VAR 규정</label>
+                <div class="segmented-group" id="handball-group">
+                  <button type="button" class="seg-btn" data-handball="OFF">OFF</button>
+                  <button type="button" class="seg-btn active" data-handball="ON">✋ 핸드볼 ON</button>
+                </div>
+              </div>
+            </div>
+
             <div class="format-row" style="margin-bottom: 10px">
               <label>AI 난이도 선택 (인게임 및 일시정지 중에도 실시간 변경 가능)</label>
               <div class="segmented-group" id="difficulty-group">
@@ -444,11 +493,14 @@
             </div>
 
             <div class="format-row">
-              <label>👥 같은 팀(HOME) 2인 협동(Co-op) 플레이 설정 (1P 시안 + 2P 네온 그린)</label>
-              <div class="segmented-group" id="coop-mode-group">
+              <label>👥 멀티플레이 설정 (같은 팀 협동 · 1P vs 2P 라이벌 대전 · 1P선수+2P골키퍼)</label>
+              <div class="segmented-group multi-mode-grid" id="coop-mode-group">
                 <button type="button" class="seg-btn active" data-coop="SOLO">👤 1인 플레이</button>
-                <button type="button" class="seg-btn" data-coop="LOCAL_COOP">👥 로컬 2인 같은팀</button>
-                <button type="button" class="seg-btn" data-coop="ONLINE_COOP">🌐 온라인 2인 같은팀</button>
+                <button type="button" class="seg-btn" data-coop="LOCAL_COOP">👥 로컬 협동</button>
+                <button type="button" class="seg-btn" data-coop="LOCAL_VS">⚔️ 로컬 1:1대전</button>
+                <button type="button" class="seg-btn" data-coop="LOCAL_GK_COOP">🧤 1P선수+2P키퍼</button>
+                <button type="button" class="seg-btn" data-coop="ONLINE_COOP">🌐 온라인 협동</button>
+                <button type="button" class="seg-btn" data-coop="ONLINE_VS">🌐 온라인 1:1대전</button>
               </div>
 
               <!-- Local 2P Co-op Controls Info Box -->
@@ -502,10 +554,21 @@
             </div>
           </div>
 
-          <!-- World Cup Official Match Ball Selector (6 Iconic Balls: 2002~2026) -->
+          <!-- World Cup Official Match Ball Selector & Stadium Weather -->
           <div class="lobby-section">
-            <h3>2. 월드컵 공인구 6종 선택 (2026 트리온다 ~ 2002 피버노바 · 구종별 실제 패널 & 물리 적용)</h3>
+            <h3>2. 월드컵 공인구 6종 & 구장 날씨·환경 설정</h3>
             <div id="ball-selector-grid" class="ball-selector-grid"></div>
+
+            <div class="format-row" style="margin-top: 12px">
+              <label>🌦️ 날씨 & 구장 물리 환경 (수중전 미끄러짐 · 설원 마찰 · 강풍 궤적 실시간 반영)</label>
+              <div class="segmented-group weather-grid" id="weather-group">
+                <button type="button" class="seg-btn active" data-weather="NIGHT_CLEAR">🌙 야간 조명</button>
+                <button type="button" class="seg-btn" data-weather="DAY_SUNNY">☀️ 주간 쾌청</button>
+                <button type="button" class="seg-btn" data-weather="RAIN">🌧️ 수중전(비)</button>
+                <button type="button" class="seg-btn" data-weather="SNOW">❄️ 설원(눈)</button>
+                <button type="button" class="seg-btn" data-weather="WINDY">💨 강풍 매치</button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -539,10 +602,40 @@
           </div>
 
           <div class="pause-row">
-            <label>👥 플레이 인원 (같은 팀 1P + 2P 협동 즉시 전환)</label>
+            <label>👥 멀티플레이 모드 즉시 전환 (협동 / 1:1 대전 / 1P선수+2P골키퍼)</label>
             <div class="segmented-group" id="pause-coop-group">
-              <button type="button" class="seg-btn active" data-coop="SOLO">👤 1인 단독 플레이</button>
-              <button type="button" class="seg-btn" data-coop="LOCAL_COOP">👥 같은 팀 2인 협동 (1P+2P)</button>
+              <button type="button" class="seg-btn active" data-coop="SOLO">👤 1인</button>
+              <button type="button" class="seg-btn" data-coop="LOCAL_COOP">👥 같은팀 협동</button>
+              <button type="button" class="seg-btn" data-coop="LOCAL_VS">⚔️ 1:1 대전</button>
+              <button type="button" class="seg-btn" data-coop="LOCAL_GK_COOP">🧤 1P선수+2P키퍼</button>
+            </div>
+          </div>
+
+          <div class="pause-row">
+            <label>🌦️ 구장 날씨·환경 즉시 변경</label>
+            <div class="segmented-group" id="pause-weather-group">
+              <button type="button" class="seg-btn active" data-weather="NIGHT_CLEAR">🌙 야간</button>
+              <button type="button" class="seg-btn" data-weather="DAY_SUNNY">☀️ 주간</button>
+              <button type="button" class="seg-btn" data-weather="RAIN">🌧️ 비</button>
+              <button type="button" class="seg-btn" data-weather="SNOW">❄️ 눈</button>
+              <button type="button" class="seg-btn" data-weather="WINDY">💨 강풍</button>
+            </div>
+          </div>
+
+          <div class="format-dual-row">
+            <div class="pause-row">
+              <label>🌟 에이스 고정</label>
+              <div class="segmented-group" id="pause-acelock-group">
+                <button type="button" class="seg-btn active" data-acelock="OFF">자동</button>
+                <button type="button" class="seg-btn" data-acelock="ON">🌟 고정</button>
+              </div>
+            </div>
+            <div class="pause-row">
+              <label>✋ 핸드볼 규정</label>
+              <div class="segmented-group" id="pause-handball-group">
+                <button type="button" class="seg-btn" data-handball="OFF">OFF</button>
+                <button type="button" class="seg-btn active" data-handball="ON">✋ ON</button>
+              </div>
             </div>
           </div>
 
@@ -590,6 +683,25 @@
               ⚙️ 매치센터 (팀·모드 설정)
             </button>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- FIFA Referee Detailed Post-Match Report Modal -->
+    <div id="ref-report-modal" class="lobby-modal pause-modal hidden">
+      <div class="pause-card ref-report-card">
+        <div class="pause-header">
+          <span class="lobby-badge">FIFA REFEREE ASSESSMENT REPORT</span>
+          <h2 id="ref-report-grade">👨‍⚖️ 주심 평가 등급: S</h2>
+          <p id="ref-report-summary" class="pause-summary">
+            최종 평점 9.2 / 10.0 • 정심 5회 / 오심 0회 • 평균 볼 거리 11.4m
+          </p>
+        </div>
+        <div id="ref-report-list" class="ref-report-list"></div>
+        <div class="pause-actions">
+          <button type="button" id="btn-close-ref-report" class="start-match-btn pause-resume-btn">
+            ⚽ 다음 경기 킥오프 계속하기
+          </button>
         </div>
       </div>
     </div>

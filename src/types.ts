@@ -47,15 +47,26 @@ export type GameMode =
   | 'EXHIBITION'
   | 'TOURNAMENT'
   | 'PENALTY_SHOOTOUT'
-  | 'FREE_KICK_CHALLENGE';
+  | 'FREE_KICK_CHALLENGE'
+  | 'GK_SAVE_CHALLENGE';
 
 export type DifficultyLevel = 'EASY' | 'NORMAL' | 'HARD' | 'LEGEND';
 
 export type UserPlayRole = 'PLAYER' | 'GOALKEEPER' | 'REFEREE';
 
+export type WeatherCondition = 'NIGHT_CLEAR' | 'DAY_SUNNY' | 'RAIN' | 'SNOW' | 'WINDY';
+
+export type FormationPreset = 'BALANCED_433' | 'COUNTER_442' | 'ATTACK_343';
+
 export type ControllerSlot = 'NONE' | 'P1' | 'P2';
 
-export type CoopPlayMode = 'SOLO' | 'LOCAL_COOP' | 'ONLINE_COOP';
+export type CoopPlayMode =
+  | 'SOLO'
+  | 'LOCAL_COOP'
+  | 'LOCAL_VS'
+  | 'LOCAL_GK_COOP'
+  | 'ONLINE_COOP'
+  | 'ONLINE_VS';
 
 export type TacticalStance = 'ATTACK' | 'BALANCED' | 'DEFEND';
 
@@ -85,7 +96,16 @@ export type CameraMode = 'BROADCAST' | 'THIRD_PERSON' | 'WIDE' | 'GK_BEHIND' | '
 
 export type CardType = 'NONE' | 'YELLOW' | 'SECOND_YELLOW_RED' | 'DIRECT_RED';
 
-export type RefIncidentKind = 'FOUL' | 'SIMULATION' | 'OFFSIDE';
+export type RefIncidentKind = 'FOUL' | 'SIMULATION' | 'OFFSIDE' | 'HANDBALL';
+
+export type VarCameraAngle = 'SIDE' | 'GOAL_LINE' | 'OVERHEAD';
+
+export interface RefereeCallLogItem {
+  minuteLabel: string;
+  description: string;
+  isCorrect: boolean;
+  ratingDelta: number;
+}
 
 export interface PendingRefIncident {
   id: number;
@@ -127,6 +147,10 @@ export interface MatchSettings {
   difficulty?: DifficultyLevel;
   coopMode?: CoopPlayMode;
   playRole?: UserPlayRole;
+  weather?: WeatherCondition;
+  formation?: FormationPreset;
+  acePlayerLock?: boolean;
+  handballRule?: boolean;
 }
 
 export interface ReplayActorSnapshot {

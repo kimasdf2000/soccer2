@@ -289,4 +289,53 @@ export class AudioSystem {
       osc.stop(now + 1.45);
     });
   }
+
+  public playCrowdBoo(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    // Low crowd jeer / groan noise + descending dissonant brass tone
+    const bufferSize = Math.floor(ctx.sampleRate * 1.5);
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(340, now);
+    filter.frequency.linearRampToValueAtTime(220, now + 1.35);
+    filter.Q.setValueAtTime(2.4, now);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.01, now);
+    gain.gain.linearRampToValueAtTime(0.24, now + 0.18);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 1.45);
+
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    noise.start(now);
+    noise.stop(now + 1.5);
+
+    // Subtle descending crowd groan voices
+    [165, 155].forEach((freq) => {
+      const osc = ctx.createOscillator();
+      const oGain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.linearRampToValueAtTime(freq * 0.78, now + 1.1);
+      oGain.gain.setValueAtTime(0.045, now);
+      oGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.15);
+      osc.connect(oGain);
+      oGain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 1.2);
+    });
+  }
 }

@@ -1685,11 +1685,145 @@ body {
   border-color: #fda4af;
 }
 
+.q-role {
+  border-color: rgba(192, 132, 252, 0.78);
+  background: rgba(88, 28, 135, 0.72);
+  color: #f3e8ff;
+}
+
+.career-stats-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding: 7px 11px;
+  border-radius: 11px;
+  background: rgba(2, 6, 23, 0.72);
+  border: 1px solid rgba(250, 204, 21, 0.35);
+}
+
+.c-chip {
+  font-size: 11px;
+  font-weight: 700;
+  color: #cbd5e1;
+  background: rgba(30, 41, 59, 0.75);
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.c-chip b {
+  color: #facc15;
+  font-weight: 900;
+}
+
+.mode-btn-wide {
+  grid-column: 1 / -1;
+  border-color: rgba(16, 185, 129, 0.65);
+  background: linear-gradient(135deg, rgba(6, 78, 59, 0.52), rgba(15, 23, 42, 0.85));
+}
+
+.format-dual-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.multi-mode-grid {
+  display: grid !important;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.weather-grid {
+  display: grid !important;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 5px;
+}
+
+.ref-btn-cam {
+  background: linear-gradient(135deg, #0d9488, #0f766e);
+  border-color: #5eead4;
+}
+
+.ref-report-card {
+  max-width: 600px;
+  border-color: #d4ff00;
+}
+
+.ref-report-list {
+  max-height: 240px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  background: rgba(2, 6, 23, 0.65);
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.ref-log-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  background: rgba(15, 23, 42, 0.85);
+  border-left: 3.5px solid #22c55e;
+}
+
+.ref-log-item.log-wrong {
+  border-left-color: #ef4444;
+}
+
+.ref-log-time {
+  font-family: monospace;
+  color: #fde047;
+  font-weight: 900;
+  min-width: 44px;
+}
+
+.ref-log-desc {
+  flex: 1;
+  color: #f1f5f9;
+}
+
+.ref-log-delta {
+  font-weight: 900;
+  color: #4ade80;
+}
+
+.ref-log-item.log-wrong .ref-log-delta {
+  color: #f87171;
+}
+
+.tag-vs-away {
+  color: #fda4af !important;
+  border-color: rgba(255, 64, 129, 0.65) !important;
+  background: rgba(136, 19, 55, 0.8) !important;
+}
+
 @media (max-width: 860px) {
-  .lobby-grid {
+  .lobby-grid,
+  .format-dual-row {
     grid-template-columns: 1fr;
   }
+  .weather-grid {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  /* Keep Role & Referee/GK live pills visible on mobile/narrow tablets while hiding secondary pills */
   .status-pills {
+    display: flex;
+  }
+  .status-pills .ball-pill,
+  .status-pills .diff-pill,
+  .status-pills .coop-pill,
+  .status-pills .mode-pill {
     display: none;
   }
 }

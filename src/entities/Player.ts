@@ -560,6 +560,10 @@ export class Player {
   public dashBurstTimer: number = 0;
   private wasSprinting: boolean = false;
 
+  // Referee Protest / Dissent Animation State
+  public protestTimer: number = 0;
+  public protestTarget: THREE.Vector3 | null = null;
+
   public controllerSlot: ControllerSlot = 'NONE';
   public inDefensiveWall: boolean = false;
 
@@ -1209,6 +1213,12 @@ export class Player {
     return false;
   }
 
+  public triggerProtest(refPos: THREE.Vector3, duration: number = 2.8): void {
+    if (this.isSentOff || this.fallenTimer > 0) return;
+    this.protestTimer = duration;
+    this.protestTarget = refPos.clone();
+  }
+
   public getEffectiveSpeedMultiplier(isSprinting: boolean): number {
     const staminaFactor = 0.9 + 0.1 * (this.stamina / 100);
     const skillBoost = this.skillTimer > 0 ? 1.3 : 1.0;
@@ -1234,6 +1244,10 @@ export class Player {
     if (this.kickAnimTimer > 0) this.kickAnimTimer = Math.max(0, this.kickAnimTimer - dt);
     if (this.gkSaveCooldown > 0) this.gkSaveCooldown = Math.max(0, this.gkSaveCooldown - dt);
     if (this.gkCatchTimer > 0) this.gkCatchTimer = Math.max(0, this.gkCatchTimer - dt);
+    if (this.protestTimer > 0) {
+      this.protestTimer = Math.max(0, this.protestTimer - dt);
+      if (this.protestTimer <= 0) this.protestTarget = null;
+    }
 
     // Stamina drain / recovery
     const moveSpd = Math.hypot(this.velocity.x, this.velocity.z);
@@ -1404,6 +1418,13 @@ export class Player {
         this.rightArm.rotation.x = -Math.PI * 0.62;
         this.leftArm.rotation.z = 0.22;
         this.rightArm.rotation.z = -0.22;
+      } else if (this.protestTimer > 0) {
+        // Player waving both arms indignantly at the Referee in protest!
+        const pt = performance.now() * 0.016;
+        this.leftArm.rotation.x = -Math.PI * 0.72 + Math.sin(pt) * 0.35;
+        this.rightArm.rotation.x = -Math.PI * 0.72 - Math.sin(pt) * 0.35;
+        this.leftArm.rotation.z = -0.35;
+        this.rightArm.rotation.z = 0.35;
       }
 
       if (this.kickAnimTimer > 0) {
@@ -1712,7 +1733,7 @@ export class Player {
     this.activeRing.visible = controlled;
     this.aimChevron.visible = controlled;
     this.overheadArrow.visible = controlled;
-    this.nameSprite.visible = controlled || this.celebrationTimer > 0;
+    this.nameSprite.visible = controlled || this.celebrationTimer > 0 || this.protestTimer > 0;
 
     // Scale ground contact shadow subtly when jumping / diving / heading
     const airH = Math.max(0, this.bodyGroup.position.y);
@@ -1721,7 +1742,12 @@ export class Player {
     (this.groundShadow.material as THREE.MeshBasicMaterial).opacity = Math.max(0.28, 0.82 - airH * 0.28);
 
     if (controlled) {
-      const slotHex = this.controllerSlot === 'P2' ? 0x00e676 : 0x00e5ff;
+      const slotHex =
+        this.controllerSlot === 'P2'
+          ? this.team === 'AWAY'
+            ? 0xff4081
+            : 0x00e676
+          : 0x00e5ff;
       (this.activeRing.material as THREE.MeshBasicMaterial).color.setHex(slotHex);
       (this.aimChevron.material as THREE.MeshBasicMaterial).color.setHex(slotHex);
       this.aimChevron.rotation.y = this.facingAngle;
@@ -1730,8 +1756,11 @@ export class Player {
       this.overheadArrow.rotation.y += 0.04;
       this.nameSprite.position.y = 3.48 + airH;
       this.renderOverheadNameAndStamina();
-    } else if (this.celebrationTimer > 0) {
+    } else if (this.celebrationTimer > 0 || this.protestTimer > 0) {
       this.nameSprite.position.y = 3.48 + airH;
+      if (this.protestTimer > 0) {
+        this.renderOverheadNameAndStamina();
+      }
     }
 
     this.yellowCardBadge.visible = this.yellowCards === 1 && !this.redCard;
@@ -1742,7 +1771,8 @@ export class Player {
 
   private renderOverheadNameAndStamina(): void {
     const roundedStam = Math.round(this.stamina / 4) * 4;
-    const key = `${this.controllerSlot}|${this.starName}|${this.shirtNumber}|${roundedStam}|${this.yellowCards}|${this.skillTimer > 0}`;
+    const isProtesting = this.protestTimer > 0;
+    const key = `${this.controllerSlot}|${this.team}|${this.starName}|${this.shirtNumber}|${roundedStam}|${this.yellowCards}|${this.skillTimer > 0}|${isProtesting}`;
     if (this.lastHudKey === key) return;
     this.lastHudKey = key;
 
@@ -1750,7 +1780,13 @@ export class Player {
     ctx.clearRect(0, 0, 256, 72);
 
     const isP2 = this.controllerSlot === 'P2';
-    const accentHex = isP2 ? '#00e676' : '#00e5ff';
+    const accentHex = isProtesting
+      ? '#ff1744'
+      : isP2
+      ? this.team === 'AWAY'
+        ? '#ff4081'
+        : '#00e676'
+      : '#00e5ff';
 
     ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
     ctx.beginPath();
@@ -1778,8 +1814,9 @@ export class Player {
     ctx.fillStyle = '#ffffff';
     ctx.font = '900 18px sans-serif';
     ctx.textAlign = 'center';
-    const label = `${this.yellowCards > 0 ? '🟨 ' : ''}${this.starName} #${this.shirtNumber}${this.skillTimer > 0 ? ' ✨' : ''}`;
-    ctx.fillText(label, 146, 29);
+    const protestPrefix = isProtesting ? '💢항의! ' : '';
+    const label = `${protestPrefix}${this.yellowCards > 0 ? '🟨 ' : ''}${this.starName} #${this.shirtNumber}${this.skillTimer > 0 ? ' ✨' : ''}`;
+    ctx.fillText(label, this.controllerSlot !== 'NONE' ? 146 : 128, 29);
 
     // Stamina Bar
     ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';

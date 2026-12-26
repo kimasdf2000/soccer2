@@ -2,7 +2,16 @@ import { Game } from './Game';
 import { TEAMS } from './entities/Player';
 import { WORLD_CUP_BALLS, WorldCupBall } from './entities/WorldCupBall';
 import { getRoomCodeFromUrl } from './systems/CoopNetwork';
-import { CoopPlayMode, DifficultyLevel, GameMode, TacticalStance, UserPlayRole, WorldCupBallId } from './types';
+import {
+  CoopPlayMode,
+  DifficultyLevel,
+  FormationPreset,
+  GameMode,
+  TacticalStance,
+  UserPlayRole,
+  WeatherCondition,
+  WorldCupBallId
+} from './types';
 
 const BALL_ORDER: WorldCupBallId[] = [
   'trionda_26',
@@ -16,9 +25,15 @@ const BALL_ORDER: WorldCupBallId[] = [
 window.addEventListener('DOMContentLoaded', () => {
   const container = document.getElementById('game-container')!;
   const game = new Game(container);
+  game.career.renderLobbyBadgeBar();
 
   let selectedBallId: WorldCupBallId = 'trionda_26';
   let selectedTeamSize: 5 | 7 | 11 = 7;
+  let selectedDuration: number = 180;
+  let selectedFormation: FormationPreset = 'BALANCED_433';
+  let selectedWeather: WeatherCondition = 'NIGHT_CLEAR';
+  let selectedAceLock: boolean = false;
+  let selectedHandball: boolean = true;
   let selectedGameMode: GameMode = 'EXHIBITION';
   let selectedDifficulty: DifficultyLevel = 'NORMAL';
   let selectedCoopMode: CoopPlayMode = 'SOLO';
@@ -27,20 +42,24 @@ window.addEventListener('DOMContentLoaded', () => {
   const localCoopGuide = document.getElementById('local-coop-guide');
   const onlineCoopPanel = document.getElementById('online-coop-panel');
   const coopNetStatus = document.getElementById('coop-net-status');
+  const hostCoopBtn = document.getElementById('btn-host-coop');
   const roleDescEl = document.getElementById('play-role-desc');
 
   const ROLE_DESC_HTML: Record<UserPlayRole, string> = {
     PLAYER:
-      '⚽ <b>선수 모드</b>: 국가대표 필드 플레이어를 직접 조작해 패스·드리블·헤딩·슈팅으로 득점합니다.',
+      '⚽ <b>선수 모드</b>: 국가대표 필드 플레이어를 직접 조작해 패스·드리블·헤딩·슈팅으로 득점합니다. (<b>에이스 고정</b> 시 패스/슛 요청 콜플레이 가능!)',
     GOALKEEPER:
-      '🧤 <b>골키퍼 모드</b>: 골대 뒤 백뷰 시점 + 슈팅 예상 링! 좌/우/상/하 다이빙(Space/J), 캐치/펀칭(K), 자동정렬(L), 스위퍼 돌진(Shift), 2배속 대기스킵 지원!',
+      '🧤 <b>골키퍼 모드</b>: 골대 뒤 백뷰 시점 + 커브·무회전 슈팅 예측 링! 다이빙(Space/J), 캐치/펀칭(K), 자동정렬(L), 프리킥 수비벽 조절, 6초 자동배급 지원!',
     REFEREE:
-      '👨‍⚖️ <b>심판(주심) 모드</b>: 직접 경기장을 뛰며 파울·어드밴티지·옐로/레드카드·시뮬레이션 간파·VAR 슬로우모션 판독·배니싱 스프레이·오프사이드 판정 & 10점 평점에 도전합니다!'
+      '👨‍⚖️ <b>심판(주심) 모드</b>: 파울·어드밴티지·핸드볼·항의 경고·시뮬레이션·VAR 멀티앵글 판독·추가시간 종료 휘슬 & 경기 후 FIFA 주심 상세 평가 리포트 제공!'
   };
 
   const syncControlGroupsUI = () => {
     selectedCoopMode = game.coopMode;
     selectedPlayRole = game.userRole;
+    selectedWeather = game.weather;
+    selectedAceLock = game.acePlayerLock;
+    selectedHandball = game.handballRule;
 
     // Sync Role buttons in Lobby & Pause Modal
     document
@@ -53,6 +72,38 @@ window.addEventListener('DOMContentLoaded', () => {
       roleDescEl.innerHTML = ROLE_DESC_HTML[selectedPlayRole];
     }
 
+    // Sync Duration & Formation in Lobby
+    document.querySelectorAll('#match-duration-group .seg-btn').forEach((b) => {
+      const dur = parseInt((b as HTMLElement).dataset.dur || '180', 10);
+      b.classList.toggle('active', dur === selectedDuration);
+    });
+    document.querySelectorAll('#formation-group .seg-btn').forEach((b) => {
+      const fm = (b as HTMLElement).dataset.form as FormationPreset | undefined;
+      b.classList.toggle('active', fm === selectedFormation);
+    });
+
+    // Sync Weather buttons in Lobby & Pause Modal
+    document
+      .querySelectorAll('#weather-group .seg-btn, #pause-weather-group .seg-btn')
+      .forEach((b) => {
+        const w = (b as HTMLElement).dataset.weather as WeatherCondition | undefined;
+        b.classList.toggle('active', w === selectedWeather);
+      });
+
+    // Sync Ace Player Lock & Handball Rule in Lobby & Pause Modal
+    document
+      .querySelectorAll('#ace-lock-group .seg-btn, #pause-acelock-group .seg-btn')
+      .forEach((b) => {
+        const v = (b as HTMLElement).dataset.acelock === 'ON';
+        b.classList.toggle('active', v === selectedAceLock);
+      });
+    document
+      .querySelectorAll('#handball-group .seg-btn, #pause-handball-group .seg-btn')
+      .forEach((b) => {
+        const v = (b as HTMLElement).dataset.handball === 'ON';
+        b.classList.toggle('active', v === selectedHandball);
+      });
+
     // Sync Difficulty buttons in Lobby & Pause Modal
     document
       .querySelectorAll('#difficulty-group .seg-btn, #pause-difficulty-group .seg-btn')
@@ -61,7 +112,7 @@ window.addEventListener('DOMContentLoaded', () => {
         b.classList.toggle('active', d === selectedDifficulty);
       });
 
-    // Sync Co-op buttons in Lobby & Pause Modal
+    // Sync Multiplayer / Co-op / Versus buttons in Lobby & Pause Modal
     document
       .querySelectorAll('#coop-mode-group .seg-btn, #pause-coop-group .seg-btn')
       .forEach((b) => {
@@ -69,8 +120,21 @@ window.addEventListener('DOMContentLoaded', () => {
         b.classList.toggle('active', c === selectedCoopMode);
       });
 
-    localCoopGuide?.classList.toggle('hidden', selectedCoopMode !== 'LOCAL_COOP');
-    onlineCoopPanel?.classList.toggle('hidden', selectedCoopMode !== 'ONLINE_COOP');
+    const isLocal2P =
+      selectedCoopMode === 'LOCAL_COOP' ||
+      selectedCoopMode === 'LOCAL_VS' ||
+      selectedCoopMode === 'LOCAL_GK_COOP';
+    const isOnline2P =
+      selectedCoopMode === 'ONLINE_COOP' || selectedCoopMode === 'ONLINE_VS';
+
+    localCoopGuide?.classList.toggle('hidden', !isLocal2P);
+    onlineCoopPanel?.classList.toggle('hidden', !isOnline2P);
+    if (hostCoopBtn) {
+      hostCoopBtn.textContent =
+        selectedCoopMode === 'ONLINE_VS'
+          ? '⚔️ 1:1 온라인 대전 방 만들기'
+          : '🏠 같은팀 협동 방 만들기';
+    }
 
     // Sync Tactics buttons in Pause Modal
     document.querySelectorAll('#pause-tactics-group .seg-btn').forEach((b) => {
@@ -127,17 +191,22 @@ window.addEventListener('DOMContentLoaded', () => {
   };
   renderBallCards();
 
-  // 2. Game Mode Selector (Exhibition / Tournament / Penalty Shootout / Free Kick Challenge)
+  // 2. Game Mode Selector (Exhibition / Tournament / Penalty Shootout / Free Kick Challenge / GK Save Challenge)
   const modeGroup = document.getElementById('game-mode-group')!;
   modeGroup.querySelectorAll('.mode-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       modeGroup.querySelectorAll('.mode-btn').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
       selectedGameMode = ((btn as HTMLElement).dataset.mode || 'EXHIBITION') as GameMode;
+      if (selectedGameMode === 'GK_SAVE_CHALLENGE') {
+        selectedPlayRole = 'GOALKEEPER';
+        game.setUserRole('GOALKEEPER', false);
+        syncControlGroupsUI();
+      }
     });
   });
 
-  // 3. Team Size Segmented Selector & Difficulty Selector
+  // 3. Team Size, Match Half Duration, Formation, Weather, Ace Lock, Handball & Difficulty Selectors
   const sizeGroup = document.getElementById('team-size-group')!;
   sizeGroup.querySelectorAll('.seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -147,6 +216,62 @@ window.addEventListener('DOMContentLoaded', () => {
       selectedTeamSize = (sz === 5 || sz === 11 ? sz : 7) as 5 | 7 | 11;
     });
   });
+
+  document.querySelectorAll('#match-duration-group .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const dur = parseInt((btn as HTMLElement).dataset.dur || '180', 10);
+      selectedDuration = dur === 60 || dur === 300 ? dur : 180;
+      syncControlGroupsUI();
+    });
+  });
+
+  document.querySelectorAll('#formation-group .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectedFormation = ((btn as HTMLElement).dataset.form || 'BALANCED_433') as FormationPreset;
+      syncControlGroupsUI();
+    });
+  });
+
+  document
+    .querySelectorAll('#weather-group .seg-btn, #pause-weather-group .seg-btn')
+    .forEach((btn) => {
+      btn.addEventListener('click', () => {
+        game.audio.unlock();
+        const w = ((btn as HTMLElement).dataset.weather || 'NIGHT_CLEAR') as WeatherCondition;
+        selectedWeather = w;
+        game.setWeather(w, true);
+        if (game.isPaused) {
+          game.setPaused(true);
+        }
+        syncControlGroupsUI();
+      });
+    });
+
+  document
+    .querySelectorAll('#ace-lock-group .seg-btn, #pause-acelock-group .seg-btn')
+    .forEach((btn) => {
+      btn.addEventListener('click', () => {
+        game.audio.unlock();
+        const on = (btn as HTMLElement).dataset.acelock === 'ON';
+        selectedAceLock = on;
+        game.acePlayerLock = on;
+        game.syncCoopControllers();
+        game.updateRoleHUD();
+        game.updateCoopHUDLayout();
+        syncControlGroupsUI();
+      });
+    });
+
+  document
+    .querySelectorAll('#handball-group .seg-btn, #pause-handball-group .seg-btn')
+    .forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const on = (btn as HTMLElement).dataset.handball === 'ON';
+        selectedHandball = on;
+        game.handballRule = on;
+        syncControlGroupsUI();
+      });
+    });
 
   document
     .querySelectorAll('#play-role-group .seg-btn, #pause-role-group .seg-btn')
@@ -208,8 +333,10 @@ window.addEventListener('DOMContentLoaded', () => {
 
   document.getElementById('btn-host-coop')?.addEventListener('click', () => {
     game.audio.unlock();
-    selectedCoopMode = 'ONLINE_COOP';
-    game.coopMode = 'ONLINE_COOP';
+    const targetOnlineMode: CoopPlayMode =
+      selectedCoopMode === 'ONLINE_VS' ? 'ONLINE_VS' : 'ONLINE_COOP';
+    selectedCoopMode = targetOnlineMode;
+    game.coopMode = targetOnlineMode;
     const code = game.net.hostRoom();
     if (roomCodeDisplay) roomCodeDisplay.textContent = code;
     hostInfoBox?.classList.remove('hidden');
@@ -233,8 +360,10 @@ window.addEventListener('DOMContentLoaded', () => {
   const triggerJoinCoopRoom = () => {
     game.audio.unlock();
     if (!codeInput) return;
-    selectedCoopMode = 'ONLINE_COOP';
-    game.coopMode = 'ONLINE_COOP';
+    const targetOnlineMode: CoopPlayMode =
+      selectedCoopMode === 'ONLINE_VS' ? 'ONLINE_VS' : 'ONLINE_COOP';
+    selectedCoopMode = targetOnlineMode;
+    game.coopMode = targetOnlineMode;
     game.net.joinRoom(codeInput.value);
     syncControlGroupsUI();
   };
@@ -375,6 +504,7 @@ window.addEventListener('DOMContentLoaded', () => {
   document.getElementById('btn-close-lobby')?.addEventListener('click', closeLobby);
   document.getElementById('btn-open-lobby')?.addEventListener('click', () => {
     game.setPaused(false);
+    game.career.renderLobbyBadgeBar();
     lobbyModal.classList.remove('hidden');
   });
 
@@ -390,11 +520,15 @@ window.addEventListener('DOMContentLoaded', () => {
       awayTeamId: awayId,
       teamSize: selectedTeamSize,
       ballId: selectedBallId,
-      halfDurationSec: 180,
+      halfDurationSec: selectedDuration,
       gameMode: selectedGameMode,
       difficulty: selectedDifficulty,
       coopMode: selectedCoopMode,
-      playRole: selectedPlayRole
+      playRole: selectedPlayRole,
+      weather: selectedWeather,
+      formation: selectedFormation,
+      acePlayerLock: selectedAceLock,
+      handballRule: selectedHandball
     });
     lobbyModal.classList.add('hidden');
     game.setPaused(false);
@@ -425,6 +559,7 @@ window.addEventListener('DOMContentLoaded', () => {
   });
   document.getElementById('btn-pause-to-lobby')?.addEventListener('click', () => {
     game.setPaused(false);
+    game.career.renderLobbyBadgeBar();
     lobbyModal.classList.remove('hidden');
   });
 
@@ -481,11 +616,14 @@ window.addEventListener('DOMContentLoaded', () => {
   document.getElementById('btn-quick-ball')?.addEventListener('click', cycleBall);
   document.getElementById('hud-ball-name')?.addEventListener('click', cycleBall);
 
-  document.getElementById('hud-role-status')?.addEventListener('click', () => {
+  const handleCycleRoleQuick = () => {
     game.audio.unlock();
     selectedPlayRole = game.cycleUserRole();
     syncControlGroupsUI();
-  });
+  };
+
+  document.getElementById('hud-role-status')?.addEventListener('click', handleCycleRoleQuick);
+  document.getElementById('btn-quick-role')?.addEventListener('click', handleCycleRoleQuick);
 
   document.getElementById('btn-gk-fastfwd')?.addEventListener('click', () => {
     game.audio.unlock();
@@ -495,6 +633,10 @@ window.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('#referee-decision-panel .ref-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       game.audio.unlock();
+      if ((btn as HTMLElement).id === 'btn-ref-var-angle') {
+        game.cycleVarCameraAngle();
+        return;
+      }
       const action = (btn as HTMLElement).dataset.refCall as
         | 'ADVANTAGE'
         | 'FOUL_NONE'
@@ -508,6 +650,12 @@ window.addEventListener('DOMContentLoaded', () => {
         game.handleRefereeDecision(action);
       }
     });
+  });
+
+  document.getElementById('btn-close-ref-report')?.addEventListener('click', () => {
+    game.audio.unlock();
+    document.getElementById('ref-report-modal')?.classList.add('hidden');
+    game.setPaused(false);
   });
 
   document.getElementById('hud-diff-status')?.addEventListener('click', () => {
