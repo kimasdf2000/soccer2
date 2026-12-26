@@ -41,6 +41,9 @@
 
       <!-- Referee, Official Ball & Mode/Tactics Live Status Pills -->
       <div class="status-pills">
+        <div class="pill role-pill" id="hud-role-status" title="터치하여 역할(선수/골키퍼/심판) 즉시 전환">
+          ⚽ 역할: 선수
+        </div>
         <div class="pill ball-pill" id="hud-ball-name" title="터치하여 월드컵 공인구 즉시 변경">
           ⚽ 트리온다 (Trionda)
         </div>
@@ -62,6 +65,9 @@
       <div class="quick-toolbar">
         <button class="q-btn q-pause" id="btn-quick-pause" title="게임 일시정지 / 재개 (단축키: P 또는 ESC)">
           ⏸️ 일시정지
+        </button>
+        <button class="q-btn q-gk-ff hidden" id="btn-gk-fastfwd" title="공이 상대 진영에 있을 때 2배속 빠른 진행 ON/OFF">
+          ⚡ 2x 대기스킵 OFF
         </button>
         <button class="q-btn q-coop" id="btn-quick-coop" title="같은 팀(HOME) 2인 협동 플레이 ON/OFF 전환">
           👥 2인협동
@@ -174,6 +180,42 @@
         <button type="button" class="dive-btn" data-dive="-1">⬅️ 좌측 다이빙</button>
         <button type="button" class="dive-btn active" data-dive="0">⬆️ 중앙 대기</button>
         <button type="button" class="dive-btn" data-dive="1">➡️ 우측 다이빙</button>
+      </div>
+    </div>
+
+    <!-- Referee Interactive Judgment & VAR Review Panel -->
+    <div id="referee-decision-panel" class="ref-decision-panel hidden">
+      <div class="ref-dec-top">
+        <span class="ref-dec-badge" id="ref-dec-badge">👨‍⚖️ 주심 판정 타임</span>
+        <span class="ref-dec-timer" id="ref-dec-timer">4.5s</span>
+      </div>
+      <div class="ref-dec-bar-wrap">
+        <div class="ref-dec-bar-fill" id="ref-dec-bar-fill"></div>
+      </div>
+      <div class="ref-dec-summary" id="ref-dec-summary">태클 충돌 발생! 판정을 선택하세요.</div>
+      <div class="ref-dec-var-clue hidden" id="ref-dec-var-clue"></div>
+      <div class="ref-dec-actions">
+        <button type="button" class="ref-btn ref-btn-playon" data-ref-call="ADVANTAGE" id="btn-ref-advantage">
+          🙌 어드밴티지
+        </button>
+        <button type="button" class="ref-btn ref-btn-foul" data-ref-call="FOUL_NONE" id="btn-ref-foul">
+          📢 파울(주의)
+        </button>
+        <button type="button" class="ref-btn ref-btn-yellow" data-ref-call="YELLOW" id="btn-ref-yellow">
+          🟨 옐로카드
+        </button>
+        <button type="button" class="ref-btn ref-btn-red" data-ref-call="RED" id="btn-ref-red">
+          🟥 레드카드
+        </button>
+        <button type="button" class="ref-btn ref-btn-sim" data-ref-call="SIMULATION" id="btn-ref-sim">
+          🎭 시뮬레이션(🟨)
+        </button>
+        <button type="button" class="ref-btn ref-btn-var" data-ref-call="VAR" id="btn-ref-var">
+          📺 VAR 판독
+        </button>
+        <button type="button" class="ref-btn ref-btn-resume hidden" data-ref-call="RESUME" id="btn-ref-resume">
+          ❌ 노파울(재개)
+        </button>
       </div>
     </div>
 
@@ -380,6 +422,18 @@
             </div>
 
             <div class="format-row" style="margin-bottom: 10px">
+              <label>🎮 플레이 역할 선택 (선수 / 골키퍼 / 주심 — 경기 중 실시간 변경 가능)</label>
+              <div class="segmented-group" id="play-role-group">
+                <button type="button" class="seg-btn active" data-role="PLAYER">⚽ 선수 (필드)</button>
+                <button type="button" class="seg-btn" data-role="GOALKEEPER">🧤 골키퍼 (GK)</button>
+                <button type="button" class="seg-btn" data-role="REFEREE">👨‍⚖️ 심판 (주심)</button>
+              </div>
+              <div id="play-role-desc" class="role-desc-hint">
+                ⚽ <b>선수 모드</b>: 국가대표 필드 플레이어를 직접 조작해 패스·드리블·헤딩·슈팅으로 득점합니다.
+              </div>
+            </div>
+
+            <div class="format-row" style="margin-bottom: 10px">
               <label>AI 난이도 선택 (인게임 및 일시정지 중에도 실시간 변경 가능)</label>
               <div class="segmented-group" id="difficulty-group">
                 <button type="button" class="seg-btn" data-diff="EASY">🌱 쉬움</button>
@@ -475,6 +529,15 @@
         </div>
 
         <div class="pause-controls-stack">
+          <div class="pause-row">
+            <label>🎮 플레이 역할 즉시 전환 (선수 / 골키퍼 / 심판)</label>
+            <div class="segmented-group" id="pause-role-group">
+              <button type="button" class="seg-btn active" data-role="PLAYER">⚽ 선수</button>
+              <button type="button" class="seg-btn" data-role="GOALKEEPER">🧤 골키퍼</button>
+              <button type="button" class="seg-btn" data-role="REFEREE">👨‍⚖️ 심판</button>
+            </div>
+          </div>
+
           <div class="pause-row">
             <label>👥 플레이 인원 (같은 팀 1P + 2P 협동 즉시 전환)</label>
             <div class="segmented-group" id="pause-coop-group">

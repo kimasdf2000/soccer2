@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { UserPlayRole } from '../types';
 
 export interface PlayerInputState {
   moveVec: THREE.Vector2;
@@ -63,6 +64,20 @@ export class TouchController implements PlayerInputState {
   public isLocalCoop: boolean = false;
   public isOnlineCoopHost: boolean = false;
 
+  // Role-specific control state (PLAYER / GOALKEEPER / REFEREE)
+  public userRole: UserPlayRole = 'PLAYER';
+  public isGkBallOwner: boolean = false;
+  public isGkAlignHeld: boolean = false;
+  public triggerGkDive: boolean = false;
+  public triggerGkCatch: boolean = false;
+
+  public isRefIncidentActive: boolean = false;
+  public isRefSetPieceWaiting: boolean = false;
+  public triggerRefWhistle: boolean = false;
+  public triggerRefYellow: boolean = false;
+  public triggerRefRed: boolean = false;
+  public triggerRefSpecial: boolean = false;
+
   // Set-piece specific controls (Free Kick & Penalty Kick)
   public setPieceSpin: number = 0; // -1.5 (Left Curve) to +1.5 (Right Curve)
   public setPieceElevation: number = 0.55; // 0.2 (Low Driven) to 1.0 (High Loft/Top Corner)
@@ -91,6 +106,7 @@ export class TouchController implements PlayerInputState {
   private isSetPieceContext: boolean = false;
   private isAerialContext: boolean = false;
   private setPieceSubMode: 'NONE' | 'FREE_KICK' | 'CORNER_KICK' | 'PENALTY_KICK' = 'NONE';
+  private lastRoleUiKey: string = '';
   private prevGamepadButtons: Record<number, boolean[]> = {};
 
   constructor() {
@@ -175,16 +191,22 @@ export class TouchController implements PlayerInputState {
     isDefense: boolean,
     isSetPiece: boolean,
     isAerialHeaderReady: boolean = false,
-    setPieceSubMode: 'NONE' | 'FREE_KICK' | 'CORNER_KICK' | 'PENALTY_KICK' = 'NONE'
+    setPieceSubMode: 'NONE' | 'FREE_KICK' | 'CORNER_KICK' | 'PENALTY_KICK' = 'NONE',
+    role: UserPlayRole = 'PLAYER',
+    isGkOwner: boolean = false,
+    isRefIncident: boolean = false,
+    isRefSetPieceWait: boolean = false
   ): void {
-    if (
-      this.isDefenseContext === isDefense &&
-      this.isSetPieceContext === isSetPiece &&
-      this.isAerialContext === isAerialHeaderReady &&
-      this.setPieceSubMode === setPieceSubMode
-    ) {
+    this.userRole = role;
+    this.isGkBallOwner = isGkOwner;
+    this.isRefIncidentActive = isRefIncident;
+    this.isRefSetPieceWaiting = isRefSetPieceWait;
+
+    const uiKey = `${role}|${isDefense}|${isSetPiece}|${isAerialHeaderReady}|${setPieceSubMode}|${isGkOwner}|${isRefIncident}|${isRefSetPieceWait}`;
+    if (this.lastRoleUiKey === uiKey) {
       return;
     }
+    this.lastRoleUiKey = uiKey;
     this.isDefenseContext = isDefense;
     this.isSetPieceContext = isSetPiece;
     this.isAerialContext = isAerialHeaderReady;
@@ -195,7 +217,74 @@ export class TouchController implements PlayerInputState {
       const btnPass = document.getElementById(`${prefix}btn-pass`);
       const btnThrough = document.getElementById(`${prefix}btn-through`);
       const btnSkill = document.getElementById(`${prefix}btn-skill`);
+      const btnSprint = document.getElementById(`${prefix}btn-sprint`);
       if (!btnShoot || !btnPass || !btnThrough) return;
+
+      // 1) REFEREE ROLE 5-BUTTON DECK (1P only)
+      if (prefix === '' && role === 'REFEREE') {
+        if (isRefSetPieceWait) {
+          btnShoot.innerHTML = `<span class="btn-icon">📢</span><span class="btn-title">진행 휘슬!</span><span class="btn-sub">킥 허용 (Space)</span>`;
+        } else {
+          btnShoot.innerHTML = `<span class="btn-icon">📢</span><span class="btn-title">휘슬 / 파울</span><span class="btn-sub">판정 선언 (Space)</span>`;
+        }
+        btnShoot.className = 'action-btn btn-ref-whistle';
+
+        btnPass.innerHTML = `<span class="btn-icon">🟨</span><span class="btn-title">옐로카드</span><span class="btn-sub">경고 선언 (K)</span>`;
+        btnPass.className = 'action-btn btn-ref-yellow';
+
+        btnThrough.innerHTML = `<span class="btn-icon">🟥</span><span class="btn-title">레드카드</span><span class="btn-sub">퇴장 선언 (L)</span>`;
+        btnThrough.className = 'action-btn btn-ref-red';
+
+        if (btnSkill) {
+          if (isRefSetPieceWait) {
+            btnSkill.innerHTML = `<span class="btn-icon">💨</span><span class="btn-title">스프레이</span><span class="btn-sub">9.15m 마킹 (E)</span>`;
+          } else if (isRefIncident) {
+            btnSkill.innerHTML = `<span class="btn-icon">📺</span><span class="btn-title">VAR 판독</span><span class="btn-sub">슬로우모션 (E)</span>`;
+          } else {
+            btnSkill.innerHTML = `<span class="btn-icon">🙌</span><span class="btn-title">어드밴티지</span><span class="btn-sub">PLAY ON (E)</span>`;
+          }
+        }
+        if (btnSprint) {
+          btnSprint.innerHTML = `<span class="btn-icon">🔥</span><span class="btn-title">주심 질주</span><span class="btn-sub">현장 이동</span>`;
+        }
+        return;
+      }
+
+      // 2) GOALKEEPER ROLE 5-BUTTON DECK (1P only)
+      if (prefix === '' && role === 'GOALKEEPER') {
+        if (isGkOwner) {
+          btnShoot.innerHTML = `<span class="btn-icon">💥</span><span class="btn-title">파워 드롭킥</span><span class="btn-sub">길게 눌러 장거리</span>`;
+          btnShoot.className = 'action-btn btn-shoot';
+          btnPass.innerHTML = `<span class="btn-icon">🤲</span><span class="btn-title">짧은 쓰로우</span><span class="btn-sub">수비수 안전 연결</span>`;
+          btnPass.className = 'action-btn btn-pass';
+          btnThrough.innerHTML = `<span class="btn-icon">🌈</span><span class="btn-title">롱 골킥</span><span class="btn-sub">전방 역습 패스</span>`;
+          btnThrough.className = 'action-btn btn-through';
+          if (btnSkill) {
+            btnSkill.innerHTML = `<span class="btn-icon">📢</span><span class="btn-title">전술 지휘</span><span class="btn-sub">공격·수비</span>`;
+          }
+          if (btnSprint) {
+            btnSprint.innerHTML = `<span class="btn-icon">🏃</span><span class="btn-title">박스 이동</span><span class="btn-sub">홀드 가속</span>`;
+          }
+        } else {
+          btnShoot.innerHTML = `<span class="btn-icon">🧤</span><span class="btn-title">다이빙 세이브</span><span class="btn-sub">방향+즉시 점프!</span>`;
+          btnShoot.className = 'action-btn btn-gk-dive';
+          btnPass.innerHTML = `<span class="btn-icon">🤲</span><span class="btn-title">캐치 / 펀칭</span><span class="btn-sub">정면·크로스 처리</span>`;
+          btnPass.className = 'action-btn btn-gk-catch';
+          btnThrough.innerHTML = `<span class="btn-icon">🎯</span><span class="btn-title">자동 정렬</span><span class="btn-sub">홀드 최적 각도</span>`;
+          btnThrough.className = 'action-btn btn-switch';
+          if (btnSkill) {
+            btnSkill.innerHTML = `<span class="btn-icon">📢</span><span class="btn-title">수비 지휘</span><span class="btn-sub">전술 라인 조절</span>`;
+          }
+          if (btnSprint) {
+            btnSprint.innerHTML = `<span class="btn-icon">🏃</span><span class="btn-title">스위퍼 돌진</span><span class="btn-sub">1:1 각도 차단</span>`;
+          }
+        }
+        return;
+      }
+
+      if (btnSprint) {
+        btnSprint.innerHTML = `<span class="btn-icon">🔥</span><span class="btn-title">질주 (SPRINT)</span><span class="btn-sub">홀드 가속</span>`;
+      }
 
       if (isSetPiece) {
         if (setPieceSubMode === 'CORNER_KICK') {
@@ -628,6 +717,14 @@ export class TouchController implements PlayerInputState {
     if (btnShoot) {
       const startShootOrTackle = (e: Event) => {
         e.preventDefault();
+        if (prefix === '' && this.userRole === 'REFEREE') {
+          this.triggerRefWhistle = true;
+          return;
+        }
+        if (prefix === '' && this.userRole === 'GOALKEEPER' && !this.isGkBallOwner) {
+          this.triggerGkDive = true;
+          return;
+        }
         if (this.isDefenseContext) {
           state.triggerSlideTackle = true;
         } else {
@@ -654,6 +751,14 @@ export class TouchController implements PlayerInputState {
     if (btnPass) {
       const startPassOrPress = (e: Event) => {
         e.preventDefault();
+        if (prefix === '' && this.userRole === 'REFEREE') {
+          this.triggerRefYellow = true;
+          return;
+        }
+        if (prefix === '' && this.userRole === 'GOALKEEPER' && !this.isGkBallOwner) {
+          this.triggerGkCatch = true;
+          return;
+        }
         if (this.isDefenseContext) {
           state.isPressingDefense = true;
         } else {
@@ -674,14 +779,30 @@ export class TouchController implements PlayerInputState {
     if (btnThrough) {
       const onThroughOrSwitch = (e: Event) => {
         e.preventDefault();
+        if (prefix === '' && this.userRole === 'REFEREE') {
+          this.triggerRefRed = true;
+          return;
+        }
+        if (prefix === '' && this.userRole === 'GOALKEEPER' && !this.isGkBallOwner) {
+          this.isGkAlignHeld = true;
+          return;
+        }
         if (this.isDefenseContext) {
           state.triggerSwitchPlayer = true;
         } else {
           state.triggerThrough = true;
         }
       };
+      const endThrough = (e: Event) => {
+        e.preventDefault();
+        if (prefix === '') {
+          this.isGkAlignHeld = false;
+        }
+      };
       btnThrough.addEventListener('touchstart', onThroughOrSwitch, { passive: false });
+      btnThrough.addEventListener('touchend', endThrough, { passive: false });
       btnThrough.addEventListener('mousedown', onThroughOrSwitch);
+      btnThrough.addEventListener('mouseup', endThrough);
     }
 
     if (btnSprint) {
@@ -705,6 +826,10 @@ export class TouchController implements PlayerInputState {
     if (btnSkill) {
       const onSkill = (e: Event) => {
         e.preventDefault();
+        if (prefix === '' && this.userRole === 'REFEREE') {
+          this.triggerRefSpecial = true;
+          return;
+        }
         state.triggerSkillOrTactics = true;
       };
       btnSkill.addEventListener('touchstart', onSkill, { passive: false });
@@ -751,7 +876,11 @@ export class TouchController implements PlayerInputState {
         this.isSprinting = true;
       }
       if (e.code === 'Space' || e.code === 'KeyJ') {
-        if (this.isDefenseContext) {
+        if (this.userRole === 'REFEREE') {
+          this.triggerRefWhistle = true;
+        } else if (this.userRole === 'GOALKEEPER' && !this.isGkBallOwner) {
+          this.triggerGkDive = true;
+        } else if (this.isDefenseContext) {
           this.triggerSlideTackle = true;
         } else {
           this.isChargingShot = true;
@@ -759,21 +888,33 @@ export class TouchController implements PlayerInputState {
         }
       }
       if (e.code === 'KeyK') {
-        if (this.isDefenseContext) {
+        if (this.userRole === 'REFEREE') {
+          this.triggerRefYellow = true;
+        } else if (this.userRole === 'GOALKEEPER' && !this.isGkBallOwner) {
+          this.triggerGkCatch = true;
+        } else if (this.isDefenseContext) {
           this.isPressingDefense = true;
         } else {
           this.triggerPass = true;
         }
       }
       if (e.code === 'KeyL') {
-        if (this.isDefenseContext) {
+        if (this.userRole === 'REFEREE') {
+          this.triggerRefRed = true;
+        } else if (this.userRole === 'GOALKEEPER' && !this.isGkBallOwner) {
+          this.isGkAlignHeld = true;
+        } else if (this.isDefenseContext) {
           this.triggerSwitchPlayer = true;
         } else {
           this.triggerThrough = true;
         }
       }
       if (e.code === 'KeyE') {
-        this.triggerSkillOrTactics = true;
+        if (this.userRole === 'REFEREE') {
+          this.triggerRefSpecial = true;
+        } else {
+          this.triggerSkillOrTactics = true;
+        }
       }
 
       // 2P Key Bindings (when Local 2P Co-op is active: Arrow Keys + Enter/Numpad1/Slash shoot, Numpad2/Period/M pass, Numpad3/Comma/N through, RightShift sprint, Numpad0/Quote skill)
@@ -825,6 +966,9 @@ export class TouchController implements PlayerInputState {
       }
       if (e.code === 'KeyK') {
         this.isPressingDefense = false;
+      }
+      if (e.code === 'KeyL') {
+        this.isGkAlignHeld = false;
       }
 
       if (this.isLocalCoop && !this.isOnlineCoopHost) {

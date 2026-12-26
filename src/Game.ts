@@ -10,8 +10,10 @@ import {
   MatchSettings,
   MatchState,
   PassType,
+  PendingRefIncident,
   TacticalStance,
-  TeamConfig
+  TeamConfig,
+  UserPlayRole
 } from './types';
 import { AudioSystem } from './systems/AudioSystem';
 import { PlayerInputState, TouchController } from './systems/TouchController';
@@ -128,9 +130,36 @@ export class Game {
   public gameMode: GameMode = 'EXHIBITION';
   public difficulty: DifficultyLevel = 'NORMAL';
   public coopMode: CoopPlayMode = 'SOLO';
+  public userRole: UserPlayRole = 'PLAYER';
   public tacticalStance: TacticalStance = 'BALANCED';
   public isPaused: boolean = false;
   private netSnapTimer: number = 0;
+
+  // Goalkeeper Role State
+  public gkFastForward: boolean = false;
+  public gkSavesCount: number = 0;
+  public gkSaveStreak: number = 0;
+  private gkShotTargetMesh!: THREE.Mesh;
+
+  // Referee Role State
+  public refRating: number = 8.0;
+  public refCorrectCalls: number = 0;
+  public refWrongCalls: number = 0;
+  public pendingRefIncident: PendingRefIncident | null = null;
+  private refIncidentSeq: number = 0;
+  private refSimulationCooldown: number = 14.0;
+  private refSprayApplied: boolean = false;
+  private refSetPieceWhistleGranted: boolean = false;
+  private refSetPieceWaitElapsed: number = 0;
+  private refPositionScoreAccum: number = 0;
+  private refBallBumpCooldown: number = 0;
+  private refIncidentBeacon!: THREE.Mesh;
+  private refVarSnapshot: {
+    ballPos: THREE.Vector3;
+    ballVel: THREE.Vector3;
+    ownerId: string | null;
+    players: { id: string; pos: THREE.Vector3; facing: number }[];
+  } | null = null;
 
   public get isCoopActive(): boolean {
     return (
@@ -247,6 +276,39 @@ export class Game {
     this.referee = new Referee(this.scene);
     this.northLinesman = new Linesman(this.scene, 'NORTH');
     this.southLinesman = new Linesman(this.scene, 'SOUTH');
+
+    // 3D Goalkeeper Shot Arrival Target Ring (on HOME goal line X = -HALF_LENGTH)
+    const gkRingGeo = new THREE.RingGeometry(0.45, 0.72, 32);
+    gkRingGeo.rotateY(Math.PI / 2);
+    this.gkShotTargetMesh = new THREE.Mesh(
+      gkRingGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0x00e5ff,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false
+      })
+    );
+    this.gkShotTargetMesh.visible = false;
+    this.scene.add(this.gkShotTargetMesh);
+
+    // 3D Referee Pending Incident Beacon Ring on pitch
+    const refBeaconGeo = new THREE.RingGeometry(1.1, 1.48, 32);
+    refBeaconGeo.rotateX(-Math.PI / 2);
+    this.refIncidentBeacon = new THREE.Mesh(
+      refBeaconGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xd4ff00,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false
+      })
+    );
+    this.refIncidentBeacon.position.y = 0.06;
+    this.refIncidentBeacon.visible = false;
+    this.scene.add(this.refIncidentBeacon);
 
     this.radarCanvas = document.getElementById('radar-canvas') as HTMLCanvasElement;
     this.radarCtx = this.radarCanvas.getContext('2d')!;
@@ -485,9 +547,27 @@ export class Game {
       this.controls.isLocalCoop = this.coopMode === 'LOCAL_COOP';
       this.controls.isOnlineCoopHost = this.coopMode === 'ONLINE_COOP' && this.net.role === 'HOST';
     }
+    if (settings.playRole) {
+      this.userRole = settings.playRole;
+    }
     this.teamSize = settings.teamSize;
     this.halfDurationSec = settings.halfDurationSec;
     this.benchIndex = 0;
+
+    // Reset role stats & referee state
+    this.gkSavesCount = 0;
+    this.gkSaveStreak = 0;
+    this.refRating = 8.0;
+    this.refCorrectCalls = 0;
+    this.refWrongCalls = 0;
+    this.pendingRefIncident = null;
+    this.refVarSnapshot = null;
+    this.refSimulationCooldown = 14.0;
+    this.hideRefDecisionPanel();
+    this.gkShotTargetMesh.visible = false;
+    this.refIncidentBeacon.visible = false;
+    this.referee.isUserControlled = this.userRole === 'REFEREE';
+    this.controls.userRole = this.userRole;
 
     if (this.gameMode === 'TOURNAMENT') {
       this.tournamentRound = 1;
@@ -541,6 +621,15 @@ export class Game {
       }
     }
 
+    if (this.userRole === 'GOALKEEPER') {
+      this.cameraMode = 'GK_BEHIND';
+    } else if (this.userRole === 'REFEREE') {
+      this.cameraMode = 'BROADCAST';
+    } else if (this.cameraMode === 'GK_BEHIND' || this.cameraMode === 'REF_FOLLOW') {
+      this.cameraMode = 'BROADCAST';
+    }
+    this.syncCoopControllers();
+    this.updateRoleHUD();
     this.updateCoopHUDLayout();
     this.updateScoreboardHUD();
     this.updateModeSpecificHUD();
@@ -652,11 +741,185 @@ export class Game {
     this.syncCoopControllers();
   }
 
+  public getHomeGoalkeeper(): Player | null {
+    return this.homePlayers.find((p) => p.role === 'GK' && !p.isSentOff) || null;
+  }
+
+  public setUserRole(role: UserPlayRole, showNotice: boolean = true): void {
+    this.userRole = role;
+    this.controls.userRole = role;
+    this.referee.isUserControlled = role === 'REFEREE';
+
+    // Clear pending referee overlay if leaving REFEREE role
+    if (role !== 'REFEREE') {
+      this.pendingRefIncident = null;
+      this.hideRefDecisionPanel();
+      this.refIncidentBeacon.visible = false;
+      if (this.matchState === 'REF_VAR_DECISION') {
+        this.restoreRefVarSnapshot();
+        this.matchState = 'PLAYING';
+      }
+    }
+
+    if (role !== 'GOALKEEPER') {
+      this.gkShotTargetMesh.visible = false;
+    }
+
+    if (role === 'GOALKEEPER') {
+      this.cameraMode = 'GK_BEHIND';
+      if (this.coopMode === 'LOCAL_COOP') {
+        this.coopMode = 'SOLO';
+        this.controls.isLocalCoop = false;
+      }
+    } else if (role === 'REFEREE') {
+      if (this.cameraMode === 'GK_BEHIND' || this.cameraMode === 'THIRD_PERSON') {
+        this.cameraMode = 'BROADCAST';
+      }
+      if (this.coopMode === 'LOCAL_COOP') {
+        this.coopMode = 'SOLO';
+        this.controls.isLocalCoop = false;
+      }
+    } else {
+      if (this.cameraMode === 'GK_BEHIND' || this.cameraMode === 'REF_FOLLOW') {
+        this.cameraMode = 'BROADCAST';
+      }
+    }
+
+    this.syncCoopControllers();
+    this.updateRoleHUD();
+    this.updateCoopHUDLayout();
+    this.updateModeSpecificHUD();
+    this.updateRefereeStatusHUD();
+
+    if (showNotice) {
+      if (role === 'GOALKEEPER') {
+        const gk = this.getHomeGoalkeeper();
+        this.showBanner(
+          `🧤 골키퍼 모드 ON! (${gk?.starName || 'GK'})`,
+          '골대 뒤 백뷰 시점! Space/J: 다이빙 세이브 • K: 캐치/쓰로우 • L: 자동정렬/롱킥 • Shift: 스위퍼 돌진',
+          'banner-clean',
+          3.0
+        );
+        this.commentary.announce(
+          `골키퍼 모드로 전환되었습니다! 골문 최후의 보루 ${gk?.starName || ''} 선수가 되어 슈팅을 막아내세요!`,
+          'high'
+        );
+      } else if (role === 'REFEREE') {
+        this.showBanner(
+          '👨‍⚖️ 주심(심판) 모드 ON! (FIFA 주심 시뮬레이터)',
+          '직접 이동하며 파울·어드밴티지·옐로/레드카드·시뮬레이션·VAR·스프레이를 직접 판정하세요!',
+          'banner-yellow',
+          3.2
+        );
+        this.commentary.announce(
+          '당신이 월드컵 주심이 되었습니다! 양 팀 AI 경기를 직접 관장하며 공정하고 날카로운 판정을 내려주세요!',
+          'high'
+        );
+      } else {
+        this.showBanner(
+          '⚽ 필드 선수 모드 전환',
+          '국가대표 필드 플레이어를 직접 조작하여 경기를 펼칩니다!',
+          'banner-setpiece',
+          1.9
+        );
+      }
+    }
+  }
+
+  public cycleUserRole(): UserPlayRole {
+    const order: UserPlayRole[] = ['PLAYER', 'GOALKEEPER', 'REFEREE'];
+    const next = order[(order.indexOf(this.userRole) + 1) % order.length];
+    this.setUserRole(next, true);
+    return next;
+  }
+
+  public toggleGkFastForward(): boolean {
+    this.gkFastForward = !this.gkFastForward;
+    this.updateRoleHUD();
+    this.showBanner(
+      this.gkFastForward ? '⚡ 골키퍼 2배속 대기스킵 ON' : '⏱️ 골키퍼 1배속 정상 속도',
+      this.gkFastForward
+        ? '공이 상대 진영에 있을 때 2x 속도로 빠르게 진행하고, 역습 시 자동으로 1x로 돌아옵니다!'
+        : '전체 경기를 1배속으로 플레이합니다.',
+      'banner-setpiece',
+      1.8
+    );
+    return this.gkFastForward;
+  }
+
+  public updateRoleHUD(): void {
+    const rolePill = document.getElementById('hud-role-status');
+    const gkFfBtn = document.getElementById('btn-gk-fastfwd');
+    const camBtn = document.getElementById('btn-quick-cam');
+    const p1Tag = document.getElementById('p1-joy-tag');
+
+    if (rolePill) {
+      rolePill.classList.remove('role-gk', 'role-ref');
+      if (this.userRole === 'GOALKEEPER') {
+        rolePill.textContent = `🧤 골키퍼 (선방 ${this.gkSavesCount} • 연속 ${this.gkSaveStreak})`;
+        rolePill.classList.add('role-gk');
+      } else if (this.userRole === 'REFEREE') {
+        rolePill.textContent = `👨‍⚖️ 주심 평점 ${this.refRating.toFixed(1)} (정심 ${this.refCorrectCalls} / 오심 ${this.refWrongCalls})`;
+        rolePill.classList.add('role-ref');
+      } else {
+        rolePill.textContent = '⚽ 역할: 선수 (터치 전환)';
+      }
+    }
+
+    if (gkFfBtn) {
+      gkFfBtn.classList.toggle('hidden', this.userRole !== 'GOALKEEPER');
+      gkFfBtn.classList.toggle('ff-active', this.gkFastForward);
+      gkFfBtn.textContent = this.gkFastForward ? '⚡ 2x 대기스킵 ON' : '⚡ 2x 대기스킵 OFF';
+    }
+
+    if (camBtn) {
+      const labelMap: Record<CameraMode, string> = {
+        BROADCAST: '🎥 중계뷰',
+        THIRD_PERSON: '🎥 3인칭뷰',
+        WIDE: '🎥 와이드뷰',
+        GK_BEHIND: '🎥 골키퍼뷰',
+        REF_FOLLOW: '🎥 주심뷰'
+      };
+      camBtn.textContent = labelMap[this.cameraMode] || '🎥 중계뷰';
+    }
+
+    if (p1Tag && !this.isCoopActive) {
+      if (this.userRole === 'GOALKEEPER') {
+        p1Tag.textContent = '골키퍼 이동/다이빙 방향 (WASD·터치)';
+      } else if (this.userRole === 'REFEREE') {
+        p1Tag.textContent = '주심 이동/위치 선정 (WASD·터치)';
+      } else {
+        p1Tag.textContent = '이동 / 조준 (WASD·터치)';
+      }
+    }
+  }
+
   public syncCoopControllers(): void {
+    // Referee Mode: all players on both teams are AI-controlled
+    if (this.userRole === 'REFEREE') {
+      this.controlledPlayer = null;
+      this.controlledPlayer2 = null;
+      for (const p of this.homePlayers) {
+        p.controllerSlot = 'NONE';
+      }
+      return;
+    }
+
+    // Goalkeeper Mode: lock P1 strictly on HOME GK
+    if (this.userRole === 'GOALKEEPER') {
+      const gk = this.getHomeGoalkeeper();
+      this.controlledPlayer = gk;
+      this.controlledPlayer2 = null;
+      for (const p of this.homePlayers) {
+        p.controllerSlot = p === gk ? 'P1' : 'NONE';
+      }
+      return;
+    }
+
     const validOutfield = this.homePlayers.filter((p) => !p.isSentOff && p.role !== 'GK');
 
-    // Ensure 1P is valid
-    if (!this.controlledPlayer || this.controlledPlayer.isSentOff) {
+    // Ensure 1P is valid outfield player in PLAYER mode
+    if (!this.controlledPlayer || this.controlledPlayer.isSentOff || this.controlledPlayer.role === 'GK') {
       this.controlledPlayer = validOutfield[validOutfield.length - 1] || this.homePlayers[0] || null;
     }
 
@@ -694,6 +957,17 @@ export class Game {
   }
 
   public setControlledPlayer(player: Player): void {
+    if (this.userRole === 'REFEREE') {
+      this.syncCoopControllers();
+      return;
+    }
+    if (this.userRole === 'GOALKEEPER') {
+      if (player.role === 'GK' && player.team === 'HOME') {
+        this.controlledPlayer = player;
+      }
+      this.syncCoopControllers();
+      return;
+    }
     if (player.isSentOff) return;
     if (this.isCoopActive && player === this.controlledPlayer2) {
       // If 2P is already controlling this player and 1P is still valid, keep 2P on this player!
@@ -1124,16 +1398,33 @@ export class Game {
     });
 
     // Show 3D White Foam Vanishing Spray at Ball & Defensive Wall!
-    this.stadium.showVanishingSpray(
-      this.ball.position,
-      wallCenter,
-      Math.atan2(wallPerp.z, wallPerp.x)
-    );
+    // In Referee Mode, let the user Referee spray it manually (E) before blowing the whistle!
+    this.refSprayApplied = this.userRole !== 'REFEREE';
+    this.refSetPieceWhistleGranted = this.userRole !== 'REFEREE';
+    this.refSetPieceWaitElapsed = 0;
+
+    if (this.userRole !== 'REFEREE') {
+      this.stadium.showVanishingSpray(
+        this.ball.position,
+        wallCenter,
+        Math.atan2(wallPerp.z, wallPerp.x)
+      );
+    } else {
+      this.stadium.clearVanishingSpray();
+    }
 
     this.referee.resetPosition(clampedX + toGoal.x * 4.5, clampedZ + (clampedZ > 0 ? -8.5 : 8.5));
     this.referee.facingAngle = Math.atan2(clampedX - this.referee.position.x, clampedZ - this.referee.position.z);
 
-    this.showSetPiecePanel(attackingTeam === 'HOME', 'FREE_KICK');
+    this.showSetPiecePanel(attackingTeam === 'HOME' && this.userRole === 'PLAYER', 'FREE_KICK');
+    if (this.userRole === 'REFEREE') {
+      this.showBanner(
+        '👨‍⚖️ 프리킥 세팅 — 주심 진행 대기',
+        'E(스프레이)로 9.15m 수비벽 라인을 긋고, Space/J(진행 휘슬)을 불어 킥을 허용하세요!',
+        'banner-yellow',
+        3.2
+      );
+    }
   }
 
   public enterCornerKickSetup(attackingTeam: 'HOME' | 'AWAY', cornerZ: number): void {
@@ -1189,9 +1480,11 @@ export class Game {
       d.group.position.copy(d.position);
     });
 
+    this.refSetPieceWhistleGranted = this.userRole !== 'REFEREE';
+    this.refSetPieceWaitElapsed = 0;
     this.showBanner('🚩 CORNER KICK (코너킥)', '골문 앞 동료 머리를 향해 크로스를 올리거나 감아차세요!', 'banner-setpiece', 2.2);
     this.commentary.announce('코너킥 찬스입니다! 골문 앞에 장신 선수들이 대거 몰려듭니다!', 'normal');
-    this.showSetPiecePanel(attackingTeam === 'HOME', 'FREE_KICK');
+    this.showSetPiecePanel(attackingTeam === 'HOME' && this.userRole === 'PLAYER', 'FREE_KICK');
   }
 
   public enterThrowInSetup(attackingTeam: 'HOME' | 'AWAY', outX: number, outZ: number): void {
@@ -1292,10 +1585,24 @@ export class Game {
       lineIdx++;
     }
 
+    this.refSetPieceWhistleGranted = this.userRole !== 'REFEREE';
+    this.refSetPieceWaitElapsed = 0;
     this.referee.resetPosition(spotX + (attackingTeam === 'HOME' ? 2.5 : -2.5), -9.5);
     this.referee.facingAngle = Math.atan2(spotX - this.referee.position.x, -this.referee.position.z);
 
-    this.showSetPiecePanel(attackingTeam === 'HOME', 'PENALTY_KICK');
+    if (this.userRole === 'REFEREE') {
+      this.hideSetPiecePanel();
+      this.showBanner(
+        '👨‍⚖️ 페널티킥 세팅 — 주심 휘슬 대기',
+        'Space/J(진행 휘슬)을 불어 키커의 페널티킥을 시작시키세요!',
+        'banner-penalty',
+        2.8
+      );
+    } else if (this.userRole === 'GOALKEEPER') {
+      this.showSetPiecePanel(false, attackingTeam === 'AWAY' ? 'PENALTY_KICK' : 'FREE_KICK');
+    } else {
+      this.showSetPiecePanel(attackingTeam === 'HOME', 'PENALTY_KICK');
+    }
   }
 
   private animate = (): void => {
@@ -1338,7 +1645,23 @@ export class Game {
       !isDefense &&
       this.ball.ownerId === null &&
       (this.ball.position.y >= 1.15 || this.ball.hasAerialDropTarget);
-    this.controls.setContextMode(isDefense, isSetPiece, isAerialHeaderReady, setPieceSubMode);
+    const isGkOwner =
+      this.userRole === 'GOALKEEPER' &&
+      this.controlledPlayer !== null &&
+      this.ball.ownerId === this.controlledPlayer.id;
+    const isRefIncident = this.userRole === 'REFEREE' && this.pendingRefIncident !== null;
+    const isRefSetPieceWait = this.userRole === 'REFEREE' && isSetPiece;
+
+    this.controls.setContextMode(
+      isDefense,
+      isSetPiece,
+      isAerialHeaderReady,
+      setPieceSubMode,
+      this.userRole,
+      isGkOwner,
+      isRefIncident,
+      isRefSetPieceWait
+    );
 
     const powerBarWrap = document.getElementById('shot-power-wrap');
     const powerBarFill = document.getElementById('shot-power-fill');
@@ -1366,9 +1689,18 @@ export class Game {
       return;
     }
 
+    // Goalkeeper Mode 2x Fast-Forward when ball is deep in opponent's half (automatically returns to 1x when danger approaches!)
+    const isGkFastForwardActive =
+      this.userRole === 'GOALKEEPER' &&
+      this.gkFastForward &&
+      this.matchState === 'PLAYING' &&
+      this.ball.position.x > 4.0 &&
+      !isGkOwner;
+    const simDt = isGkFastForwardActive ? Math.min(0.08, dt * 2.0) : dt;
+
     // Update Assistant Referees (Linesmen) along North & South touchlines
-    this.northLinesman.update(dt, this.awayPlayers, this.ball.position);
-    this.southLinesman.update(dt, this.homePlayers, this.ball.position);
+    this.northLinesman.update(simDt, this.awayPlayers, this.ball.position);
+    this.southLinesman.update(simDt, this.homePlayers, this.ball.position);
 
     switch (this.matchState) {
       case 'KICKOFF':
@@ -1383,7 +1715,7 @@ export class Game {
       case 'PLAYING':
       case 'FREE_KICK_PLAY':
       case 'PENALTY_PLAY':
-        this.updateOpenPlay(dt);
+        this.updateOpenPlay(simDt);
         this.updateCamera(dt);
         break;
 
@@ -1394,6 +1726,26 @@ export class Game {
         if (this.stateTimer <= 0 && this.activeFoul) {
           this.audio.playWhistle('double');
           this.finalizeFoulAndShowCard(this.activeFoul);
+        }
+        break;
+
+      case 'REF_VAR_DECISION':
+        this.replay.updateVarPlayback(dt, this.ball, this.players, this.referee);
+        this.referee.updateVarSignal(dt);
+        this.updateCamera(dt);
+        // Allow keyboard shortcuts inside VAR review too
+        if (this.controls.triggerRefWhistle) {
+          this.controls.triggerRefWhistle = false;
+          this.handleRefereeDecision('FOUL_NONE');
+        } else if (this.controls.triggerRefYellow) {
+          this.controls.triggerRefYellow = false;
+          this.handleRefereeDecision('YELLOW');
+        } else if (this.controls.triggerRefRed) {
+          this.controls.triggerRefRed = false;
+          this.handleRefereeDecision('RED');
+        } else if (this.controls.triggerRefSpecial) {
+          this.controls.triggerRefSpecial = false;
+          this.handleRefereeDecision('RESUME');
         }
         break;
 
@@ -1431,9 +1783,19 @@ export class Game {
       case 'REPLAY_PLAYBACK': {
         const stillPlaying = this.replay.updatePlayback(dt, this.ball, this.players, this.referee);
         this.updateCamera(dt);
-        if (!stillPlaying || this.controls.triggerPass || this.controls.triggerShootWithPower !== null) {
+        if (
+          !stillPlaying ||
+          this.controls.triggerPass ||
+          this.controls.triggerShootWithPower !== null ||
+          this.controls.triggerGkCatch ||
+          this.controls.triggerGkDive ||
+          this.controls.triggerRefWhistle
+        ) {
           this.controls.triggerPass = false;
           this.controls.triggerShootWithPower = null;
+          this.controls.triggerGkCatch = false;
+          this.controls.triggerGkDive = false;
+          this.controls.triggerRefWhistle = false;
           document.getElementById('replay-badge')?.classList.add('hidden');
           this.setupKickoff(this.ball.position.x > 0 ? 'AWAY' : 'HOME');
         }
@@ -1454,6 +1816,8 @@ export class Game {
         break;
     }
 
+    this.updateGkShotTargetIndicator(dt);
+    this.updateRefIncidentBeacon(dt);
     this.updateRefereeStatusHUD();
 
     if (this.coopMode === 'ONLINE_COOP' && this.net.role === 'HOST' && this.net.isConnected) {
@@ -1637,15 +2001,23 @@ export class Game {
         this.matchClockSec = 0;
         this.half = 1;
         this.audio.playWhistle('fulltime');
+        if (this.userRole === 'REFEREE') {
+          this.showRefereeMatchReport();
+          this.setupKickoff('HOME');
+          this.updateScoreboardHUD();
+          return;
+        }
         if (this.gameMode === 'TOURNAMENT' && this.homeScore >= this.awayScore) {
           this.advanceTournamentStage();
           return;
         }
         this.showBanner(
           `FULL TIME 🏁 (${this.homeScore} : ${this.awayScore})`,
-          '경기가 종료되었습니다! 새 킥오프로 이어서 진행합니다.',
+          this.userRole === 'GOALKEEPER'
+            ? `경기 종료! 골키퍼 총 선방: ${this.gkSavesCount}회 (최고 연속 ${this.gkSaveStreak}회) • 새 킥오프로 이어갑니다.`
+            : '경기가 종료되었습니다! 새 킥오프로 이어서 진행합니다.',
           'banner-setpiece',
-          3.0
+          3.4
         );
         this.setupKickoff('HOME');
         this.updateScoreboardHUD();
@@ -1654,49 +2026,55 @@ export class Game {
       this.updateClockHUD();
     }
 
-    if (this.controls.triggerSwitchPlayer) {
-      this.controls.triggerSwitchPlayer = false;
-      this.switchToNearestHomePlayer('P1');
-    }
-    if (this.isCoopActive && this.controls.p2.triggerSwitchPlayer) {
-      this.controls.p2.triggerSwitchPlayer = false;
-      this.switchToNearestHomePlayer('P2');
-    }
+    if (this.userRole === 'PLAYER') {
+      if (this.controls.triggerSwitchPlayer) {
+        this.controls.triggerSwitchPlayer = false;
+        this.switchToNearestHomePlayer('P1');
+      }
+      if (this.isCoopActive && this.controls.p2.triggerSwitchPlayer) {
+        this.controls.p2.triggerSwitchPlayer = false;
+        this.switchToNearestHomePlayer('P2');
+      }
 
-    const currentOwner = this.players.find((p) => p.id === this.ball.ownerId);
-    if (
-      currentOwner &&
-      currentOwner.team === 'HOME' &&
-      currentOwner !== this.controlledPlayer &&
-      currentOwner !== this.controlledPlayer2
-    ) {
-      if (this.isCoopActive && this.controlledPlayer && this.controlledPlayer2) {
-        const d1 = this.controlledPlayer.position.distanceTo(currentOwner.position);
-        const d2 = this.controlledPlayer2.position.distanceTo(currentOwner.position);
-        if (d2 < d1 && currentOwner.role !== 'GK') {
-          this.setControlledPlayer2(currentOwner);
+      const currentOwner = this.players.find((p) => p.id === this.ball.ownerId);
+      if (
+        currentOwner &&
+        currentOwner.team === 'HOME' &&
+        currentOwner !== this.controlledPlayer &&
+        currentOwner !== this.controlledPlayer2
+      ) {
+        if (this.isCoopActive && this.controlledPlayer && this.controlledPlayer2) {
+          const d1 = this.controlledPlayer.position.distanceTo(currentOwner.position);
+          const d2 = this.controlledPlayer2.position.distanceTo(currentOwner.position);
+          if (d2 < d1 && currentOwner.role !== 'GK') {
+            this.setControlledPlayer2(currentOwner);
+          } else {
+            this.setControlledPlayer(currentOwner);
+          }
         } else {
           this.setControlledPlayer(currentOwner);
         }
-      } else {
-        this.setControlledPlayer(currentOwner);
       }
     }
 
     this.syncCoopControllers();
 
-    if (this.controlledPlayer) {
-      this.updateControlledSlotInput('P1', this.controlledPlayer, this.controls, dt);
-    }
-    if (this.isCoopActive && this.controlledPlayer2) {
-      this.updateControlledSlotInput('P2', this.controlledPlayer2, this.controls.p2, dt);
+    if (this.userRole === 'PLAYER') {
+      if (this.controlledPlayer) {
+        this.updateControlledSlotInput('P1', this.controlledPlayer, this.controls, dt);
+      }
+      if (this.isCoopActive && this.controlledPlayer2) {
+        this.updateControlledSlotInput('P2', this.controlledPlayer2, this.controls.p2, dt);
+      }
+    } else if (this.userRole === 'GOALKEEPER' && this.controlledPlayer) {
+      this.updateUserGoalkeeperInput(this.controlledPlayer, dt);
     }
 
     this.turfSprayAccum += dt;
     for (const p of this.players) {
       if (p.isSentOff) continue;
-      const isP1 = p === this.controlledPlayer;
-      const isP2 = this.isCoopActive && p === this.controlledPlayer2;
+      const isP1 = this.userRole !== 'REFEREE' && p === this.controlledPlayer;
+      const isP2 = this.userRole === 'PLAYER' && this.isCoopActive && p === this.controlledPlayer2;
       if (!isP1 && !isP2) {
         this.updatePlayerAI(p, dt);
       }
@@ -1712,14 +2090,793 @@ export class Game {
     }
 
     this.checkSlideTacklesAndFouls();
-    if (this.matchState === 'FOUL_CINEMATIC' || this.matchState === 'VAR_REVIEW') return;
+    if (
+      this.matchState === 'FOUL_CINEMATIC' ||
+      this.matchState === 'VAR_REVIEW' ||
+      this.matchState === 'REF_VAR_DECISION'
+    ) {
+      return;
+    }
 
     this.updateBallPossessionAndDribbling(dt);
     if (this.matchState === 'FREE_KICK_SETUP') return;
 
     this.ball.update(dt);
     this.checkGoalAndBoundaries();
-    this.referee.updateFollowPlay(dt, this.ball.position, this.ball.velocity, this.players);
+
+    if (this.userRole === 'REFEREE') {
+      this.updateUserRefereeOpenPlay(dt);
+    } else {
+      this.referee.updateFollowPlay(dt, this.ball.position, this.ball.velocity, this.players);
+    }
+  }
+
+  /**
+   * User-Controlled Goalkeeper Input & Distribution:
+   * - Defending: Positioning in box, Directional High/Low Dive (Space/J), Clean Catch/Punch (K), Auto-Angle Align (Hold L), Sweeper Rush (Shift), Command Defense (E)
+   * - Owning Ball: Power Drop-Kick (Space/J), Safe Underarm Throw (K), High Long Goal-Kick (L)
+   */
+  private updateUserGoalkeeperInput(gk: Player, dt: number): void {
+    if (!gk || gk.isSentOff || gk.fallenTimer > 0) return;
+
+    const move = this.controls.moveVec;
+    let moveWorldX = move.x;
+    let moveWorldZ = move.y;
+    if (this.cameraMode === 'GK_BEHIND' || this.cameraMode === 'THIRD_PERSON') {
+      moveWorldX = -move.y;
+      moveWorldZ = move.x;
+    }
+
+    // E button: Command defensive line tactics!
+    if (this.controls.triggerSkillOrTactics) {
+      this.controls.triggerSkillOrTactics = false;
+      this.cycleTacticalStance();
+    }
+
+    const ownsBall = this.ball.ownerId === gk.id;
+
+    // 1) GK Movement / Auto-Align / Sweeper Rush
+    if (gk.diveTimer <= 0) {
+      if (this.controls.isGkAlignHeld && !ownsBall) {
+        // Optimal angle bisector between HOME goal center and ball
+        const goalX = -Stadium.HALF_LENGTH + 1.5;
+        const ballDistX = Math.max(2, this.ball.position.x - (-Stadium.HALF_LENGTH));
+        const advanceX = THREE.MathUtils.clamp(
+          goalX + Math.max(0, 14 - ballDistX) * 0.25,
+          -Stadium.HALF_LENGTH + 1.2,
+          -Stadium.HALF_LENGTH + 6.5
+        );
+        const targetZ = THREE.MathUtils.clamp(this.ball.position.z * 0.34, -4.6, 4.6);
+        const toOpt = new THREE.Vector3(advanceX - gk.position.x, 0, targetZ - gk.position.z);
+        gk.velocity.x = THREE.MathUtils.clamp(toOpt.x * 6.5, -10, 10);
+        gk.velocity.z = THREE.MathUtils.clamp(toOpt.z * 7.2, -11, 11);
+      } else if (move.lengthSq() > 0.02) {
+        const gkBaseSpd = (this.controls.isSprinting ? 12.8 : 8.2) * gk.speedStat;
+        gk.velocity.x = THREE.MathUtils.lerp(gk.velocity.x, moveWorldX * gkBaseSpd, dt * 15);
+        gk.velocity.z = THREE.MathUtils.lerp(gk.velocity.z, moveWorldZ * gkBaseSpd, dt * 15);
+      } else if (this.controls.isSprinting && !ownsBall && this.ball.position.x < -22) {
+        // Sweeper rush directly toward ball to narrow 1v1 angle!
+        const toBall = this.ball.position.clone().sub(gk.position).setY(0);
+        if (toBall.length() > 0.8) {
+          toBall.normalize();
+          gk.velocity.x = toBall.x * 12.2;
+          gk.velocity.z = toBall.z * 12.2;
+        }
+      } else {
+        gk.velocity.multiplyScalar(0.7);
+      }
+
+      // Clamp GK comfortably inside HOME defensive zone / box
+      gk.position.x = THREE.MathUtils.clamp(gk.position.x, -Stadium.HALF_LENGTH + 0.65, -28.0);
+      gk.position.z = THREE.MathUtils.clamp(gk.position.z, -18.5, 18.5);
+      gk.facingAngle = Math.atan2(this.ball.position.x - gk.position.x, this.ball.position.z - gk.position.z);
+    }
+
+    // 2) Defending Actions (Dive Save & Clean Catch / Cross Punch)
+    if (!ownsBall) {
+      if (this.controls.triggerGkDive) {
+        this.controls.triggerGkDive = false;
+        let diveDirZ = 0;
+        let heightLevel = 0.52;
+
+        if (Math.abs(moveWorldZ) > 0.2) {
+          diveDirZ = Math.sign(moveWorldZ);
+        } else if (this.ball.velocity.x < -4.0) {
+          // Smart assist: dive toward predicted arrival Z if no lateral stick pressed
+          const tGoal = Math.max(0.05, Math.min(1.8, (gk.position.x - this.ball.position.x) / this.ball.velocity.x));
+          const predZ = this.ball.position.z + this.ball.velocity.z * tGoal;
+          const diffZ = predZ - gk.position.z;
+          diveDirZ = Math.abs(diffZ) > 0.6 ? Math.sign(diffZ) : 0;
+        }
+
+        // Up/Down input adjusts high vs low dive height!
+        if (Math.abs(move.y) > 0.25) {
+          heightLevel = move.y < 0 ? 0.92 : 0.15;
+        } else if (this.ball.position.y > 1.8) {
+          heightLevel = 0.88;
+        }
+
+        if (gk.triggerGKDive(diveDirZ, heightLevel)) {
+          this.audio.playKick(0.35);
+          this.stadium.spawnParticles(gk.position, 'GRASS', 7);
+        }
+      }
+
+      if (this.controls.triggerGkCatch) {
+        this.controls.triggerGkCatch = false;
+        if (gk.triggerGKCatch()) {
+          const horizDist = Math.hypot(gk.position.x - this.ball.position.x, gk.position.z - this.ball.position.z);
+          if (this.ball.ownerId === null && horizDist < 2.35 && this.ball.position.y < 3.1) {
+            // Instant clean catch!
+            this.ball.ownerId = gk.id;
+            this.ball.lastTouchTeam = 'HOME';
+            this.ball.velocity.set(0, 0, 0);
+            this.ball.isShot = false;
+            gk.gkSaveCooldown = 0.45;
+            this.gkSavesCount++;
+            this.gkSaveStreak++;
+            this.updateRoleHUD();
+            this.audio.playKick(0.5);
+            this.showBanner(
+              `🧤 CLEAN CATCH! (선방 ${this.gkSavesCount}회)`,
+              `${gk.starName} 안정적으로 볼을 품에 안았습니다! K/L/Space로 역습을 전개하세요!`,
+              'banner-clean',
+              1.9
+            );
+            this.commentary.announce(`골키퍼 ${gk.starName} 공을 안전하게 잡아냅니다! 완벽한 캐칭입니다!`, 'high');
+          }
+        }
+      }
+
+      // Discard offensive triggers when GK doesn't own ball
+      this.controls.triggerShootWithPower = null;
+      this.controls.triggerPass = false;
+      this.controls.triggerThrough = false;
+      return;
+    }
+
+    // 3) GK Distribution (when GK owns the ball!)
+    this.controls.triggerGkDive = false;
+    this.controls.triggerGkCatch = false;
+
+    const aimDir =
+      move.lengthSq() > 0.04
+        ? new THREE.Vector3(Math.max(0.35, moveWorldX), 0, moveWorldZ).normalize()
+        : new THREE.Vector3(1, 0, 0);
+
+    // K: Safe Underarm Throw to nearby defender
+    if (this.controls.triggerPass) {
+      this.controls.triggerPass = false;
+      const mate = this.findBestTeammateForPass(gk, aimDir, 'GROUND');
+      const passDir = mate
+        ? mate.position.clone().sub(gk.position).setY(0).normalize()
+        : aimDir;
+      const dist = mate ? mate.position.distanceTo(gk.position) : 18;
+      gk.kickAnimTimer = 0.24;
+      this.ball.kick(passDir, THREE.MathUtils.clamp(16 + dist * 0.35, 17, 25), 0.6, 0, gk.id, 'HOME', 'GROUND');
+      this.audio.playKick(0.45);
+      this.commentary.announce(`${gk.starName} 가까운 수비수에게 안전하게 공을 굴려줍니다.`, 'low');
+      return;
+    }
+
+    // L: High Long Goal Kick / Counter-Attack Lob to forward
+    if (this.controls.triggerThrough) {
+      this.controls.triggerThrough = false;
+      const mate = this.findBestTeammateForPass(gk, aimDir, 'LOFTED');
+      const targetSpot = mate
+        ? mate.position.clone().add(new THREE.Vector3(6, 0, 0))
+        : new THREE.Vector3(8, 0, aimDir.z * 14);
+      const toSpot = targetSpot.sub(gk.position).setY(0);
+      const dist = Math.max(18, toSpot.length());
+      const dir = toSpot.normalize();
+      gk.kickAnimTimer = 0.3;
+      this.ball.kick(dir, THREE.MathUtils.clamp(dist * 0.65, 22, 32), 11.2, 0.15, gk.id, 'HOME', 'LOFTED');
+      this.audio.playLoftedPass();
+      this.commentary.announce(`${gk.starName} 전방 공격수를 향해 정확한 롱 골킥을 띄워줍니다!`, 'normal');
+      return;
+    }
+
+    // Space/J: Power Drop-Kick boomed past midfield!
+    if (this.controls.triggerShootWithPower !== null) {
+      const power = this.controls.triggerShootWithPower;
+      this.controls.triggerShootWithPower = null;
+      gk.kickAnimTimer = 0.32;
+      this.ball.kick(aimDir, 26 + power * 13, 8.8 + power * 4.2, 0, gk.id, 'HOME', 'LOFTED');
+      this.stadium.spawnParticles(this.ball.position, 'GRASS', 12);
+      this.audio.playKick(0.95);
+      this.commentary.announce(`${gk.starName} 하프라인 너머로 강력한 드롭킥을 뿜어냅니다!`, 'normal');
+    }
+  }
+
+  private updateGkShotTargetIndicator(dt: number): void {
+    if (
+      this.userRole !== 'GOALKEEPER' ||
+      this.ball.ownerId !== null ||
+      this.ball.velocity.x >= -7.0 ||
+      this.matchState === 'GOAL_CELEBRATION' ||
+      this.matchState === 'REPLAY_PLAYBACK'
+    ) {
+      this.gkShotTargetMesh.visible = false;
+      return;
+    }
+
+    const goalLineX = -Stadium.HALF_LENGTH + 0.18;
+    const dx = goalLineX - this.ball.position.x;
+    if (dx >= 0) {
+      this.gkShotTargetMesh.visible = false;
+      return;
+    }
+
+    const t = dx / this.ball.velocity.x;
+    if (t <= 0.03 || t > 2.3) {
+      this.gkShotTargetMesh.visible = false;
+      return;
+    }
+
+    const predZ = this.ball.position.z + this.ball.velocity.z * t;
+    const predY = THREE.MathUtils.clamp(
+      this.ball.position.y + this.ball.velocity.y * t - 0.5 * 21.5 * t * t,
+      0.35,
+      Stadium.GOAL_HEIGHT + 0.6
+    );
+
+    if (Math.abs(predZ) <= Stadium.GOAL_HALF_WIDTH + 1.8 && predY <= Stadium.GOAL_HEIGHT + 0.9) {
+      this.gkShotTargetMesh.visible = true;
+      this.gkShotTargetMesh.position.set(goalLineX, predY, predZ);
+      const pulse = 1 + Math.sin(performance.now() * 0.016) * 0.14;
+      this.gkShotTargetMesh.scale.set(pulse, pulse, pulse);
+      const mat = this.gkShotTargetMesh.material as THREE.MeshBasicMaterial;
+      const isOnTarget = Math.abs(predZ) < Stadium.GOAL_HALF_WIDTH && predY < Stadium.GOAL_HEIGHT;
+      mat.color.setHex(isOnTarget ? 0xff4081 : 0x38bdf8);
+      mat.opacity = isOnTarget ? 0.9 : 0.45;
+    } else {
+      this.gkShotTargetMesh.visible = false;
+    }
+    void dt;
+  }
+
+  /**
+   * User-Controlled Referee Mode Open Play Loop:
+   * - Free 360° Referee locomotion & positioning score
+   * - Ball-collision Drop-Ball event
+   * - Pending incident countdown & UI update
+   * - Periodic realistic Penalty-Box Simulation (Diving) events
+   * - Direct Whistle / Yellow / Red / VAR / Advantage inputs
+   */
+  private updateUserRefereeOpenPlay(dt: number): void {
+    this.referee.updateUserControl(
+      dt,
+      this.controls.moveVec,
+      this.controls.isSprinting,
+      this.ball.position,
+      this.cameraMode
+    );
+
+    // 1) Positioning Sightline Score & Ball-Bump Drop-Ball Check
+    if (this.refBallBumpCooldown > 0) this.refBallBumpCooldown = Math.max(0, this.refBallBumpCooldown - dt);
+    const refBallDist = this.referee.currentDistanceToBall;
+    if (refBallDist < 1.25 && this.ball.ownerId === null && this.ball.velocity.length() > 4 && this.refBallBumpCooldown <= 0) {
+      this.refBallBumpCooldown = 3.5;
+      this.ball.velocity.multiplyScalar(-0.45);
+      this.ball.velocity.y = 2.2;
+      this.audio.playWhistle('short');
+      this.referee.triggerWhistleVisual();
+      this.adjustRefRating(-0.15, false);
+      this.showBanner(
+        '💥 심판 몸에 공이 맞았습니다! (DROP BALL)',
+        '공의 패스 경로에서 살짝 비켜서서 시야를 확보하세요! (평점 -0.15)',
+        'banner-yellow',
+        2.1
+      );
+      this.commentary.announce('앗! 공이 주심의 몸에 맞고 굴절되었습니다! 위치 선정에 주의가 필요합니다.', 'normal');
+    } else if (refBallDist >= 6.0 && refBallDist <= 17.5) {
+      this.refPositionScoreAccum += dt;
+      if (this.refPositionScoreAccum >= 12.0) {
+        this.refPositionScoreAccum = 0;
+        this.refRating = Math.min(10.0, Number((this.refRating + 0.1).toFixed(2)));
+        this.updateRoleHUD();
+      }
+    }
+
+    // 2) Periodic Penalty-Box Simulation (Hollywood Dive) Event!
+    if (!this.pendingRefIncident && this.matchState === 'PLAYING') {
+      this.refSimulationCooldown -= dt;
+      if (this.refSimulationCooldown <= 0) {
+        this.triggerSimulationIncidentIfEligible();
+      }
+    }
+
+    // 3) Pending Incident Countdown
+    if (this.pendingRefIncident) {
+      this.pendingRefIncident.timeRemaining -= dt;
+      this.updateRefDecisionPanelUI();
+      if (this.pendingRefIncident.timeRemaining <= 0) {
+        // Auto-resolve as Play On (No Whistle) when timer expires
+        this.handleRefereeDecision('ADVANTAGE');
+        return;
+      }
+    }
+
+    // 4) Direct Referee Action Inputs (5-button pad & keyboard)
+    if (this.controls.triggerRefWhistle) {
+      this.controls.triggerRefWhistle = false;
+      if (this.pendingRefIncident) {
+        this.handleRefereeDecision('FOUL_NONE');
+      } else {
+        this.triggerFreeWillRefereeCall('FOUL_NONE');
+      }
+    } else if (this.controls.triggerRefYellow) {
+      this.controls.triggerRefYellow = false;
+      if (this.pendingRefIncident) {
+        this.handleRefereeDecision('YELLOW');
+      } else {
+        this.triggerFreeWillRefereeCall('YELLOW');
+      }
+    } else if (this.controls.triggerRefRed) {
+      this.controls.triggerRefRed = false;
+      if (this.pendingRefIncident) {
+        this.handleRefereeDecision('RED');
+      } else {
+        this.triggerFreeWillRefereeCall('RED');
+      }
+    } else if (this.controls.triggerRefSpecial) {
+      this.controls.triggerRefSpecial = false;
+      if (this.pendingRefIncident) {
+        this.handleRefereeDecision('VAR');
+      } else {
+        this.referee.triggerAdvantageVisual();
+        this.showBanner('🙌 PLAY ON! (경기 속행)', '주심이 양팔을 뻗어 경기 속행을 지시합니다!', 'banner-clean', 1.4);
+      }
+    }
+  }
+
+  private triggerSimulationIncidentIfEligible(): void {
+    const owner = this.players.find((p) => p.id === this.ball.ownerId);
+    if (!owner || owner.role === 'GK' || owner.isSentOff) return;
+
+    const attackDir = owner.team === 'HOME' ? 1 : -1;
+    const inAttackBox =
+      owner.position.x * attackDir > Stadium.HALF_LENGTH - Stadium.PENALTY_BOX_DEPTH - 2.0 &&
+      Math.abs(owner.position.z) < Stadium.PENALTY_BOX_HALF_WIDTH;
+
+    if (!inAttackBox) return;
+
+    const opponents = owner.team === 'HOME' ? this.awayPlayers : this.homePlayers;
+    const nearDef = opponents.find(
+      (d) => !d.isSentOff && d.role !== 'GK' && d.position.distanceTo(owner.position) < 4.8
+    );
+    if (!nearDef) return;
+
+    // Attacker dramatically dives without real contact!
+    this.refSimulationCooldown = 22.0 + Math.random() * 12.0;
+    owner.triggerFallDown(2.6);
+    this.ball.ownerId = null;
+
+    this.createPendingRefIncident({
+      kind: 'SIMULATION',
+      offenderId: nearDef.id,
+      offenderTeam: nearDef.team,
+      victimId: owner.id,
+      position: owner.position.clone(),
+      isPenaltyBox: true,
+      recommendedCard: 'NONE',
+      advantageRecommended: false,
+      summaryKo: `⚠️ 박스 안 충돌 의심! ${owner.teamConfig.flag} ${owner.starName} 선수가 쓰러졌습니다! (PK vs 시뮬레이션?)`,
+      varClueKo: `📺 VAR 판독 결과: 수비수 ${nearDef.starName}와 접촉 없음! ${owner.starName}의 명백한 헐리우드 액션(시뮬레이션)!`,
+      maxTime: 5.0
+    });
+  }
+
+  private createPendingRefIncident(
+    cfg: Omit<PendingRefIncident, 'id' | 'timeRemaining' | 'varReviewed'>
+  ): void {
+    this.refIncidentSeq++;
+    this.pendingRefIncident = {
+      ...cfg,
+      id: this.refIncidentSeq,
+      timeRemaining: cfg.maxTime,
+      varReviewed: false
+    };
+    this.showRefDecisionPanel();
+    this.commentary.announce(cfg.summaryKo, 'high');
+  }
+
+  private triggerFreeWillRefereeCall(call: 'FOUL_NONE' | 'YELLOW' | 'RED'): void {
+    // Find nearest player to referee (or ball owner) for free-will whistle/card!
+    const candidates = this.players.filter((p) => !p.isSentOff && p.role !== 'GK');
+    if (candidates.length === 0) return;
+    candidates.sort(
+      (a, b) => a.position.distanceTo(this.referee.position) - b.position.distanceTo(this.referee.position)
+    );
+    const target = candidates[0];
+    const oppTeam = target.team === 'HOME' ? this.awayPlayers : this.homePlayers;
+    const nearestOpp = oppTeam.find((o) => !o.isSentOff) || target;
+
+    this.audio.playWhistle('foul');
+    this.referee.triggerWhistleVisual();
+
+    if (call === 'FOUL_NONE') {
+      this.adjustRefRating(-0.25, false);
+      this.showBanner(
+        '📢 주심 직권 휘슬! (경기 중단)',
+        `명백한 반칙 없이 경기를 중단했습니다. 관중석에서 야유가 터져 나옵니다! (평점 -0.25)`,
+        'banner-yellow',
+        2.3
+      );
+      this.enterFreeKickSetup(target.team === 'HOME' ? 'AWAY' : 'HOME', this.ball.position.clone());
+      return;
+    }
+
+    const cardType: CardType =
+      call === 'RED'
+        ? 'DIRECT_RED'
+        : target.yellowCards >= 1
+        ? 'SECOND_YELLOW_RED'
+        : 'YELLOW';
+
+    this.adjustRefRating(call === 'RED' ? -0.75 : -0.45, false);
+    this.showBanner(
+      call === 'RED' ? '🟥 주심 직권 다이렉트 레드카드! (오심 논란!)' : '🟨 주심 직권 옐로카드! (항의 폭주!)',
+      `${target.teamConfig.flag} ${target.nameLabel} 선수가 억울함을 호소합니다! 관중 야유!`,
+      call === 'RED' ? 'banner-red' : 'banner-yellow',
+      2.6
+    );
+    this.commentary.announce(
+      `어?! 주심이 갑자기 ${target.starName} 선수에게 카드를 꺼내듭니다! 선수들과 관중들이 거세게 항의합니다!`,
+      'high'
+    );
+
+    const defSideX = target.team === 'HOME' ? -1 : 1;
+    const inBox =
+      target.position.x * defSideX > Stadium.HALF_LENGTH - Stadium.PENALTY_BOX_DEPTH &&
+      Math.abs(target.position.z) < Stadium.PENALTY_BOX_HALF_WIDTH;
+
+    this.activeFoul = {
+      offenderId: target.id,
+      offenderTeam: target.team,
+      victimId: nearestOpp.id,
+      foulPosition: target.position.clone(),
+      isPenaltyBox: inBox,
+      cardType,
+      reasonKo: '주심 직권 카드 선언 (항의/거친 플레이)',
+      severity: call === 'RED' ? 1.0 : 0.6
+    };
+    this.finalizeFoulAndShowCard(this.activeFoul);
+  }
+
+  public handleRefereeDecision(
+    action: 'ADVANTAGE' | 'FOUL_NONE' | 'YELLOW' | 'RED' | 'SIMULATION' | 'VAR' | 'RESUME'
+  ): void {
+    const inc = this.pendingRefIncident;
+
+    // 1) Enter VAR Slow-Motion Review!
+    if (action === 'VAR') {
+      if (!inc) return;
+      if (this.matchState === 'REF_VAR_DECISION') return;
+      this.refVarSnapshot = {
+        ballPos: this.ball.position.clone(),
+        ballVel: this.ball.velocity.clone(),
+        ownerId: this.ball.ownerId,
+        players: this.players.map((p) => ({
+          id: p.id,
+          pos: p.position.clone(),
+          facing: p.facingAngle
+        }))
+      };
+      inc.varReviewed = true;
+      this.matchState = 'REF_VAR_DECISION';
+      this.audio.playWhistle('double');
+      this.referee.triggerWhistleVisual();
+      this.replay.startVarPlayback();
+      this.showRefDecisionPanel();
+      this.commentary.announce('주심이 직접 VAR 온필드 모니터로 달려갑니다! 슬로우 모션으로 재확인합니다!', 'high');
+      return;
+    }
+
+    // If we were in VAR replay, restore live positions before executing final ruling
+    if (this.matchState === 'REF_VAR_DECISION') {
+      this.restoreRefVarSnapshot();
+      this.matchState = 'PLAYING';
+    }
+
+    if (!inc) {
+      this.hideRefDecisionPanel();
+      return;
+    }
+
+    this.pendingRefIncident = null;
+    this.hideRefDecisionPanel();
+
+    const offender = this.players.find((p) => p.id === inc.offenderId);
+    const victim = this.players.find((p) => p.id === inc.victimId);
+
+    // 2) ADVANTAGE / RESUME (No Foul)
+    if (action === 'ADVANTAGE' || action === 'RESUME') {
+      this.referee.triggerAdvantageVisual();
+      if (inc.kind === 'SIMULATION') {
+        this.adjustRefRating(0.35, true);
+        this.showBanner(
+          '🙌 노파울! 경기 속행 (정심 +0.35)',
+          '헐리우드 액션에 속지 않고 경기를 자연스럽게 이어갔습니다!',
+          'banner-clean',
+          2.2
+        );
+      } else if (inc.kind === 'OFFSIDE') {
+        this.adjustRefRating(-0.4, false);
+        this.showBanner(
+          '⚠️ 오프사이드 무시! (오심 -0.4)',
+          '부심의 오프사이드 깃발을 기각했습니다. 수비 팀이 강하게 항의합니다!',
+          'banner-yellow',
+          2.2
+        );
+      } else if (inc.advantageRecommended || inc.recommendedCard === 'NONE') {
+        this.adjustRefRating(0.45, true);
+        this.showBanner(
+          '🙌 명판정 어드밴티지! (+0.45)',
+          '공격 흐름을 끊지 않는 노련한 월드컵 주심의 경기 운영!',
+          'banner-clean',
+          2.2
+        );
+        this.commentary.announce('와, 훌륭한 어드밴티지 선언입니다! 공격 흐름이 살아납니다!', 'normal');
+      } else {
+        this.adjustRefRating(-0.35, false);
+        this.showBanner(
+          '⚠️ 위험한 반칙을 흘려보냈습니다! (-0.35)',
+          `카드급 반칙이었으나 휘슬을 불지 않았습니다. (권장: ${inc.recommendedCard})`,
+          'banner-yellow',
+          2.2
+        );
+      }
+      return;
+    }
+
+    // 3) SIMULATION CALL (Yellow Card to the Diver!)
+    if (action === 'SIMULATION') {
+      this.audio.playWhistle('foul');
+      this.referee.triggerWhistleVisual();
+      if (inc.kind === 'SIMULATION' && victim) {
+        this.adjustRefRating(0.65, true);
+        const cardType: CardType = victim.yellowCards >= 1 ? 'SECOND_YELLOW_RED' : 'YELLOW';
+        this.activeFoul = {
+          offenderId: victim.id,
+          offenderTeam: victim.team,
+          victimId: inc.offenderId,
+          foulPosition: inc.position.clone(),
+          isPenaltyBox: false, // Indirect free kick going the other way!
+          cardType,
+          reasonKo: '🎭 페널티 박스 내 시뮬레이션(헐리우드 액션) 완벽 간파! (+0.65 명판정!)',
+          severity: 0.7
+        };
+        this.finalizeFoulAndShowCard(this.activeFoul);
+      } else {
+        this.adjustRefRating(-0.55, false);
+        this.showBanner(
+          '⚠️ 시뮬레이션 오심! (-0.55)',
+          '실제 접촉이 있었던 반칙을 시뮬레이션으로 판정했습니다! 관중 야유!',
+          'banner-red',
+          2.4
+        );
+      }
+      return;
+    }
+
+    // 4) OFFSIDE CONFIRMED
+    if (inc.kind === 'OFFSIDE') {
+      this.audio.playWhistle('foul');
+      this.referee.triggerWhistleVisual();
+      this.northLinesman.raiseFlag('OFFSIDE!', 3.0);
+      if (inc.offsideLineX !== undefined) {
+        this.stadium.showOffsideLaser(inc.offsideLineX, 3.0);
+      }
+      this.adjustRefRating(0.4, true);
+      this.showBanner(
+        '🚩 오프사이드 확정! (정심 +0.4)',
+        `부심과 완벽한 호흡으로 오프사이드를 선언했습니다!`,
+        'banner-clean',
+        2.3
+      );
+      this.enterFreeKickSetup(inc.offenderTeam === 'HOME' ? 'AWAY' : 'HOME', inc.position.clone());
+      return;
+    }
+
+    // 5) FOUL / YELLOW / RED CALL
+    this.audio.playWhistle('foul');
+    this.referee.triggerWhistleVisual();
+
+    if (inc.kind === 'SIMULATION') {
+      // Fooled by the dive! Still honor the referee's decision (awards PK!) but deduct rating!
+      this.adjustRefRating(-0.65, false);
+      const chosenCard: CardType =
+        action === 'RED'
+          ? 'DIRECT_RED'
+          : action === 'YELLOW'
+          ? offender && offender.yellowCards >= 1
+            ? 'SECOND_YELLOW_RED'
+            : 'YELLOW'
+          : 'NONE';
+      this.activeFoul = {
+        offenderId: inc.offenderId,
+        offenderTeam: inc.offenderTeam,
+        victimId: inc.victimId,
+        foulPosition: inc.position.clone(),
+        isPenaltyBox: inc.isPenaltyBox,
+        cardType: chosenCard,
+        reasonKo: '⚠️ 헐리우드 액션에 속아 파울/PK 선언! (오심 -0.65)',
+        severity: 0.7
+      };
+      this.finalizeFoulAndShowCard(this.activeFoul);
+      return;
+    }
+
+    let chosenCard: CardType = 'NONE';
+    if (action === 'YELLOW') {
+      chosenCard = offender && offender.yellowCards >= 1 ? 'SECOND_YELLOW_RED' : 'YELLOW';
+    } else if (action === 'RED') {
+      chosenCard = 'DIRECT_RED';
+    }
+
+    // Evaluate accuracy against recommended card
+    const exactMatch =
+      chosenCard === inc.recommendedCard ||
+      (chosenCard === 'SECOND_YELLOW_RED' && inc.recommendedCard === 'SECOND_YELLOW_RED');
+    const closeMatch =
+      (chosenCard === 'YELLOW' && inc.recommendedCard === 'NONE') ||
+      (chosenCard === 'NONE' && inc.recommendedCard === 'YELLOW') ||
+      (chosenCard === 'YELLOW' && inc.recommendedCard === 'DIRECT_RED');
+
+    if (exactMatch) {
+      this.adjustRefRating(inc.varReviewed ? 0.55 : 0.45, true);
+    } else if (closeMatch) {
+      this.adjustRefRating(0.15, true);
+    } else {
+      this.adjustRefRating(-0.45, false);
+    }
+
+    const gradeNote = exactMatch
+      ? '✅ 정확한 판정! (+0.45)'
+      : closeMatch
+      ? '👍 수용 가능한 판정 (+0.15)'
+      : `⚠️ 과도/미흡한 카드 수위 (권장: ${inc.recommendedCard})`;
+
+    this.activeFoul = {
+      offenderId: inc.offenderId,
+      offenderTeam: inc.offenderTeam,
+      victimId: inc.victimId,
+      foulPosition: inc.position.clone(),
+      isPenaltyBox: inc.isPenaltyBox,
+      cardType: chosenCard,
+      reasonKo: `${inc.summaryKo} • ${gradeNote}`,
+      severity: chosenCard === 'DIRECT_RED' ? 0.95 : 0.7
+    };
+    this.finalizeFoulAndShowCard(this.activeFoul);
+  }
+
+  private adjustRefRating(delta: number, isCorrect: boolean): void {
+    this.refRating = THREE.MathUtils.clamp(Number((this.refRating + delta).toFixed(2)), 1.0, 10.0);
+    if (isCorrect) this.refCorrectCalls++;
+    else this.refWrongCalls++;
+    this.updateRoleHUD();
+  }
+
+  private restoreRefVarSnapshot(): void {
+    if (!this.refVarSnapshot) return;
+    this.ball.position.copy(this.refVarSnapshot.ballPos);
+    this.ball.velocity.copy(this.refVarSnapshot.ballVel);
+    this.ball.ownerId = this.refVarSnapshot.ownerId;
+    this.ball.syncMesh();
+    for (const ps of this.refVarSnapshot.players) {
+      const p = this.players.find((pl) => pl.id === ps.id);
+      if (!p) continue;
+      p.position.copy(ps.pos);
+      p.facingAngle = ps.facing;
+      p.group.position.copy(p.position);
+      p.bodyGroup.rotation.set(0, p.facingAngle, 0);
+      p.bodyGroup.position.y = 0;
+    }
+    this.refVarSnapshot = null;
+  }
+
+  private showRefDecisionPanel(): void {
+    const panel = document.getElementById('referee-decision-panel');
+    if (!panel || !this.pendingRefIncident) return;
+    panel.classList.remove('hidden');
+    this.updateRefDecisionPanelUI();
+  }
+
+  private updateRefDecisionPanelUI(): void {
+    const panel = document.getElementById('referee-decision-panel');
+    const inc = this.pendingRefIncident;
+    if (!panel || !inc) return;
+
+    const isVarMode = this.matchState === 'REF_VAR_DECISION';
+    panel.classList.toggle('var-mode', isVarMode);
+
+    const badge = document.getElementById('ref-dec-badge');
+    const timer = document.getElementById('ref-dec-timer');
+    const barFill = document.getElementById('ref-dec-bar-fill');
+    const summary = document.getElementById('ref-dec-summary');
+    const varClue = document.getElementById('ref-dec-var-clue');
+    const btnVar = document.getElementById('btn-ref-var');
+    const btnAdv = document.getElementById('btn-ref-advantage');
+    const btnResume = document.getElementById('btn-ref-resume');
+    const btnSim = document.getElementById('btn-ref-sim');
+    const btnFoul = document.getElementById('btn-ref-foul');
+
+    if (badge) {
+      badge.textContent = isVarMode
+        ? '📺 VAR 온필드 리뷰 (0.4x 슬로우모션 판독 중)'
+        : inc.kind === 'OFFSIDE'
+        ? '🚩 부심 오프사이드 깃발 — 주심 최종 판정'
+        : inc.isPenaltyBox
+        ? '🚨 페널티 박스 사건 발생! 주심 판정 타임'
+        : '👨‍⚖️ 파울 의심 발생! 주심 판정 타임';
+    }
+    if (timer) {
+      timer.textContent = isVarMode ? 'VAR' : `${Math.max(0, inc.timeRemaining).toFixed(1)}s`;
+    }
+    if (barFill) {
+      const pct = isVarMode ? 100 : Math.max(0, (inc.timeRemaining / inc.maxTime) * 100);
+      barFill.style.width = `${pct.toFixed(1)}%`;
+    }
+    if (summary) summary.textContent = inc.summaryKo;
+
+    if (varClue) {
+      if (isVarMode || inc.varReviewed) {
+        varClue.textContent = inc.varClueKo;
+        varClue.classList.remove('hidden');
+      } else {
+        varClue.classList.add('hidden');
+      }
+    }
+
+    btnVar?.classList.toggle('hidden', isVarMode);
+    btnAdv?.classList.toggle('hidden', isVarMode);
+    btnResume?.classList.toggle('hidden', !isVarMode);
+    btnSim?.classList.toggle('hidden', inc.kind === 'OFFSIDE');
+    if (btnFoul) {
+      btnFoul.textContent = inc.kind === 'OFFSIDE' ? '🚩 오프사이드 확정' : '📢 파울(주의)';
+    }
+  }
+
+  private hideRefDecisionPanel(): void {
+    document.getElementById('referee-decision-panel')?.classList.add('hidden');
+  }
+
+  private updateRefIncidentBeacon(dt: number): void {
+    if (this.userRole !== 'REFEREE' || !this.pendingRefIncident) {
+      this.refIncidentBeacon.visible = false;
+      return;
+    }
+    this.refIncidentBeacon.visible = true;
+    this.refIncidentBeacon.position.set(
+      this.pendingRefIncident.position.x,
+      0.06,
+      this.pendingRefIncident.position.z
+    );
+    const pulse = 1 + Math.sin(performance.now() * 0.012) * 0.18;
+    this.refIncidentBeacon.scale.set(pulse, pulse, pulse);
+    void dt;
+  }
+
+  private showRefereeMatchReport(): void {
+    const grade =
+      this.refRating >= 9.0
+        ? 'S (월드컵 결승 주심급!)'
+        : this.refRating >= 8.0
+        ? 'A (FIFA 엘리트 주심)'
+        : this.refRating >= 6.5
+        ? 'B (안정적인 경기 운영)'
+        : 'C (판정 논란 / 야유 폭주!)';
+    this.showBanner(
+      `👨‍⚖️ 주심 경기 리포트: ${grade}`,
+      `최종 평점 ${this.refRating.toFixed(1)}/10.0 • 정심 ${this.refCorrectCalls}회 / 오심 ${this.refWrongCalls}회 • 스코어 ${this.homeScore}:${this.awayScore}`,
+      this.refRating >= 7.5 ? 'banner-goal' : 'banner-red',
+      5.0
+    );
+    this.commentary.announce(
+      `경기가 종료되었습니다! 오늘 주심 평점은 10점 만점에 ${this.refRating.toFixed(1)}점입니다!`,
+      'high'
+    );
   }
 
   private updateControlledSlotInput(
@@ -2256,8 +3413,14 @@ export class Game {
       const distToGoal = toGoal.length();
       toGoal.normalize();
 
-      const shootFreq = isAway ? 2.2 * diff.aiShootFreqMult : 2.2;
-      const maxShootDist = isAway && (this.difficulty === 'HARD' || this.difficulty === 'LEGEND') ? 27 : 24;
+      const gkShootBoost = this.userRole === 'GOALKEEPER' && isAway ? 1.65 : 1.0;
+      const shootFreq = (isAway ? 2.2 * diff.aiShootFreqMult : 2.2) * gkShootBoost;
+      const maxShootDist =
+        this.userRole === 'GOALKEEPER' && isAway
+          ? 30
+          : isAway && (this.difficulty === 'HARD' || this.difficulty === 'LEGEND')
+          ? 27
+          : 24;
       if (distToGoal < maxShootDist && Math.random() < dt * shootFreq) {
         // On HARD/LEGEND, AI aims deliberately toward corners; on EASY, wider scatter
         let aimZ = (Math.random() - 0.5) * (Stadium.GOAL_HALF_WIDTH * 1.5);
@@ -2387,7 +3550,7 @@ export class Game {
       }
     }
 
-    if (p === closestChaser && (p.team === 'AWAY' || this.ball.ownerId === null)) {
+    if (p === closestChaser && (p.team === 'AWAY' || this.userRole !== 'PLAYER' || this.ball.ownerId === null)) {
       const toBall = chaseTargetPos.clone().sub(p.position);
       toBall.y = 0;
       const dist = toBall.length();
@@ -2398,14 +3561,14 @@ export class Game {
       }
 
       const ballOwner = this.players.find((pl) => pl.id === this.ball.ownerId);
-      if (
-        p.team === 'AWAY' &&
+      const refTackleBoost = this.userRole === 'REFEREE' ? 1.55 : 1.0;
+      const canAiTackle =
         ballOwner &&
-        ballOwner.team === 'HOME' &&
+        ballOwner.team !== p.team &&
+        (p.team === 'AWAY' || this.userRole !== 'PLAYER') &&
         dist > 1.5 &&
-        dist < 3.4 &&
-        Math.random() < dt * 0.65 * diff.aiTackleFreqMult
-      ) {
+        dist < 3.4;
+      if (canAiTackle && Math.random() < dt * 0.65 * diff.aiTackleFreqMult * refTackleBoost) {
         p.triggerSlideTackle(toBall);
       }
       return;
@@ -2491,6 +3654,40 @@ export class Game {
             reasonKo = '페널티 박스 안쪽 깊은 태클 반칙!';
           }
 
+          if (this.userRole === 'REFEREE') {
+            if (!this.pendingRefIncident) {
+              victim.triggerFallDown(2.2);
+              this.audio.playTackleHit(true);
+              const victimTeamPlayers = victim.team === 'HOME' ? this.homePlayers : this.awayPlayers;
+              const mateHasChance = victimTeamPlayers.some(
+                (m) => m !== victim && !m.isSentOff && m.position.distanceTo(this.ball.position) < 6.5
+              );
+              const advRec = !inDefendingPenaltyBox && cardType !== 'DIRECT_RED' && mateHasChance;
+              const recLabel =
+                cardType === 'DIRECT_RED'
+                  ? '🟥 다이렉트 레드카드'
+                  : cardType === 'SECOND_YELLOW_RED'
+                  ? '🟨🟥 경고 누적 퇴장'
+                  : cardType === 'YELLOW'
+                  ? '🟨 옐로카드'
+                  : '📢 파울(주의)';
+              this.createPendingRefIncident({
+                kind: 'FOUL',
+                offenderId: tackler.id,
+                offenderTeam: tackler.team,
+                victimId: victim.id,
+                position: foulPos,
+                isPenaltyBox: inDefendingPenaltyBox,
+                recommendedCard: cardType,
+                advantageRecommended: advRec,
+                summaryKo: `${tackler.teamConfig.flag} ${tackler.starName} 거친 태클! ${inDefendingPenaltyBox ? '[페널티 박스 안!]' : ''}${advRec ? ' (공격 어드밴티지 가능)' : ''}`,
+                varClueKo: `📺 VAR 판독: ${reasonKo} (권장 판정: ${recLabel}${inDefendingPenaltyBox ? ' + PK' : ''})`,
+                maxTime: 4.8
+              });
+            }
+            return;
+          }
+
           this.commitFoul({
             offenderId: tackler.id,
             offenderTeam: tackler.team,
@@ -2573,7 +3770,10 @@ export class Game {
   }
 
   private updateThrowInSetup(dt: number): void {
-    const isUser = this.setPieceTeam === 'HOME';
+    const isUser = this.setPieceTeam === 'HOME' && this.userRole === 'PLAYER';
+    if (this.userRole === 'REFEREE') {
+      this.referee.updateUserControl(dt, this.controls.moveVec, this.controls.isSprinting, this.ball.position, this.cameraMode);
+    }
     if (isUser) {
       this.setPieceAimYaw -= this.controls.moveVec.x * dt * 1.2;
       this.updateSetPiecePartnerMovement(dt);
@@ -2609,8 +3809,51 @@ export class Game {
   }
 
   private updateFreeKickSetup(dt: number): void {
-    const isUserKicker = this.setPieceTeam === 'HOME';
+    const isUserKicker = this.setPieceTeam === 'HOME' && this.userRole === 'PLAYER';
     const goalX = this.setPieceTeam === 'HOME' ? Stadium.HALF_LENGTH : -Stadium.HALF_LENGTH;
+
+    // Referee Set-Piece Management: Move, Spray 9.15m Foam (E), and Blow Permission Whistle (Space/J)!
+    if (this.userRole === 'REFEREE') {
+      this.referee.updateUserControl(
+        dt,
+        this.controls.moveVec,
+        this.controls.isSprinting,
+        this.ball.position,
+        this.cameraMode
+      );
+      this.refSetPieceWaitElapsed += dt;
+
+      if (this.controls.triggerRefSpecial) {
+        this.controls.triggerRefSpecial = false;
+        if (!this.refSprayApplied && this.matchState === 'FREE_KICK_SETUP') {
+          this.refSprayApplied = true;
+          const toGoal = new THREE.Vector3(goalX - this.ball.position.x, 0, -this.ball.position.z).normalize();
+          const wallCenter = new THREE.Vector3(
+            this.ball.position.x + toGoal.x * 9.5,
+            0,
+            this.ball.position.z + toGoal.z * 9.5
+          );
+          const wallPerp = new THREE.Vector3(-toGoal.z, 0, toGoal.x);
+          this.stadium.showVanishingSpray(this.ball.position, wallCenter, Math.atan2(wallPerp.z, wallPerp.x));
+          this.referee.triggerSprayVisual();
+          this.adjustRefRating(0.2, true);
+          this.showBanner('💨 배니싱 스프레이 마킹 완료! (+0.2)', '9.15m 수비벽 라인이 표시되었습니다! 이제 Space/J로 진행 휘슬을 부세요!', 'banner-clean', 2.0);
+        }
+      }
+      this.controls.triggerRefYellow = false;
+      this.controls.triggerRefRed = false;
+      if (this.controls.triggerRefWhistle) {
+        this.controls.triggerRefWhistle = false;
+        this.refSetPieceWhistleGranted = true;
+        this.aiSetPieceTimer = Math.min(this.aiSetPieceTimer, 0.35);
+        this.audio.playWhistle('short');
+        this.referee.triggerWhistleVisual();
+        this.commentary.announce('주심의 휘슬이 울렸습니다! 키커가 프리킥을 준비합니다!', 'normal');
+      }
+      if (this.refSetPieceWaitElapsed > 8.0) {
+        this.refSetPieceWhistleGranted = true;
+      }
+    }
 
     if (isUserKicker) {
       this.setPieceAimYaw -= this.controls.moveVec.x * dt * 0.65;
@@ -2622,7 +3865,7 @@ export class Game {
         );
       }
       this.updateSetPiecePartnerMovement(dt);
-    } else {
+    } else if (this.userRole !== 'REFEREE' || this.refSetPieceWhistleGranted) {
       this.aiSetPieceTimer -= dt;
     }
 
@@ -2779,8 +4022,32 @@ export class Game {
   }
 
   private updatePenaltySetup(dt: number): void {
-    const isUserKicker = this.setPieceTeam === 'HOME';
+    const isUserKicker = this.setPieceTeam === 'HOME' && this.userRole === 'PLAYER';
     const goalX = this.setPieceTeam === 'HOME' ? Stadium.HALF_LENGTH : -Stadium.HALF_LENGTH;
+
+    if (this.userRole === 'REFEREE') {
+      this.referee.updateUserControl(
+        dt,
+        this.controls.moveVec,
+        this.controls.isSprinting,
+        this.ball.position,
+        this.cameraMode
+      );
+      this.refSetPieceWaitElapsed += dt;
+      this.controls.triggerRefSpecial = false;
+      this.controls.triggerRefYellow = false;
+      this.controls.triggerRefRed = false;
+      if (this.controls.triggerRefWhistle) {
+        this.controls.triggerRefWhistle = false;
+        this.refSetPieceWhistleGranted = true;
+        this.aiSetPieceTimer = Math.min(this.aiSetPieceTimer, 0.35);
+        this.audio.playWhistle('short');
+        this.referee.triggerWhistleVisual();
+      }
+      if (this.refSetPieceWaitElapsed > 7.5) {
+        this.refSetPieceWhistleGranted = true;
+      }
+    }
 
     if (isUserKicker) {
       this.setPieceAimZ = THREE.MathUtils.clamp(
@@ -2794,10 +4061,20 @@ export class Game {
         Stadium.GOAL_HEIGHT - 0.45
       );
     } else {
-      if (Math.abs(this.controls.moveVec.x) > 0.25) {
-        this.userPenaltyDiveChoice = Math.sign(this.controls.moveVec.x);
+      if (this.setPieceTeam === 'AWAY' && this.userRole !== 'REFEREE') {
+        if (Math.abs(this.controls.moveVec.x) > 0.25) {
+          this.userPenaltyDiveChoice = Math.sign(this.controls.moveVec.x);
+        }
+        if (this.controls.triggerGkDive) {
+          this.controls.triggerGkDive = false;
+          if (Math.abs(this.controls.moveVec.x) > 0.15) {
+            this.userPenaltyDiveChoice = Math.sign(this.controls.moveVec.x);
+          }
+        }
       }
-      this.aiSetPieceTimer -= dt;
+      if (this.userRole !== 'REFEREE' || this.refSetPieceWhistleGranted) {
+        this.aiSetPieceTimer -= dt;
+      }
     }
 
     const toTarget = new THREE.Vector3(
@@ -2871,7 +4148,7 @@ export class Game {
         (p) => p.role === 'GK'
       );
       if (defendingGK) {
-        if (isUserKicker) {
+        if (isUserKicker || this.userRole === 'REFEREE' || (this.userRole === 'GOALKEEPER' && this.setPieceTeam === 'HOME')) {
           const diveAcc = DIFFICULTY_PROFILES[this.difficulty].aiGkDiveAccuracy;
           const aiDiveDir =
             Math.random() < diveAcc
@@ -2931,18 +4208,62 @@ export class Game {
           p.position.x - this.ball.position.x,
           p.position.z - this.ball.position.z
         );
-        const playerTopY = p.jumpTimer > 0 ? 3.1 : p.diveTimer > 0 ? 2.4 : 2.15;
+        const isUserGK = this.userRole === 'GOALKEEPER' && p === this.controlledPlayer && p.role === 'GK';
+        const saveReach = isUserGK
+          ? p.diveTimer > 0
+            ? 2.05
+            : p.gkCatchTimer > 0
+            ? 2.15
+            : 1.32
+          : 0.88;
+        const playerTopY = isUserGK
+          ? p.diveTimer > 0
+            ? 2.0 + p.diveHeightLevel * 1.65
+            : p.gkCatchTimer > 0
+            ? 3.05
+            : 2.35
+          : p.jumpTimer > 0
+          ? 3.1
+          : p.diveTimer > 0
+          ? 2.4
+          : 2.15;
 
-        if (horizDist < 0.88 && this.ball.position.y < playerTopY) {
+        if (horizDist < saveReach && this.ball.position.y < playerTopY) {
           if (p.role === 'GK' && p.gkSaveCooldown <= 0) {
-            p.gkSaveCooldown = 0.6;
+            p.gkSaveCooldown = 0.55;
+            if (isUserGK) {
+              this.gkSavesCount++;
+              this.gkSaveStreak++;
+              this.updateRoleHUD();
+              // Clean catch if user pressed Catch (K) or shot is moderate speed!
+              if (p.gkCatchTimer > 0 || this.ball.velocity.length() < 18.5) {
+                this.ball.ownerId = p.id;
+                this.ball.lastTouchTeam = p.team;
+                this.ball.velocity.set(0, 0, 0);
+                this.ball.isShot = false;
+                this.audio.playKick(0.55);
+                this.showBanner(
+                  `🧤 CLEAN CATCH! (${this.gkSavesCount}선방 • ${this.gkSaveStreak}연속!)`,
+                  `${p.nameLabel} 슈팅을 완벽하게 품에 안았습니다! K/L/Space로 역습 패스!`,
+                  'banner-clean',
+                  1.9
+                );
+                this.commentary.announce(`골키퍼 ${p.starName} 안정적으로 슈팅을 잡아냅니다! 환상적인 캐칭!!`, 'high');
+                return;
+              }
+            }
             const deflectZ = p.position.z >= 0 ? 1 : -1;
             this.ball.velocity.x = -this.ball.velocity.x * 0.48;
             this.ball.velocity.z = deflectZ * 9.5;
             this.ball.velocity.y = 3.2;
             this.ball.lastTouchTeam = p.team;
             this.audio.playKick(0.75);
-            this.showBanner('SUPER SAVE! 🧤', `${p.nameLabel} 환상적인 슈퍼 세이브!`, 'banner-clean', 1.7);
+            this.showBanner(
+              isUserGK ? `🧤 SUPER SAVE! (${this.gkSavesCount}선방 • ${this.gkSaveStreak}연속!)` : 'SUPER SAVE! 🧤',
+              `${p.nameLabel} 환상적인 슈퍼 세이브!`,
+              'banner-clean',
+              1.8
+            );
             this.commentary.announce(`골키퍼 ${p.starName} 동물적인 감각으로 쳐냅니다! 슈퍼 세이브!!`, 'high');
             return;
           } else if (p.inDefensiveWall) {
@@ -2967,13 +4288,34 @@ export class Game {
           // Check Offside Rule when the flagged receiver touches the ball!
           if (p.id === this.pendingOffsideReceiverId) {
             this.pendingOffsideReceiverId = null;
-            this.audio.playWhistle('foul');
-            this.northLinesman.raiseFlag('OFFSIDE!', 3.0);
-            this.stadium.showOffsideLaser(this.pendingOffsideLineX, 3.0);
-            this.showBanner('🚩 OFFSIDE! (오프사이드 반칙)', `${p.nameLabel} 최종 수비수보다 앞서 있었습니다!`, 'banner-yellow', 2.4);
-            this.commentary.announce(`아, 선심의 깃발이 올라갑니다! ${p.starName} 선수의 오프사이드가 선언됩니다!`, 'high');
-            this.enterFreeKickSetup('AWAY', p.position.clone());
-            return;
+            if (this.userRole === 'REFEREE') {
+              this.northLinesman.raiseFlag('OFFSIDE?', 3.5);
+              this.stadium.showOffsideLaser(this.pendingOffsideLineX, 3.5);
+              if (!this.pendingRefIncident) {
+                this.createPendingRefIncident({
+                  kind: 'OFFSIDE',
+                  offenderId: p.id,
+                  offenderTeam: p.team,
+                  victimId: p.id,
+                  position: p.position.clone(),
+                  isPenaltyBox: false,
+                  recommendedCard: 'NONE',
+                  advantageRecommended: false,
+                  offsideLineX: this.pendingOffsideLineX,
+                  summaryKo: `🚩 부심 깃발 상승! ${p.teamConfig.flag} ${p.starName} 오프사이드 의심! 확정할까요?`,
+                  varClueKo: `📺 VAR 오프사이드 라인 판독: 최종 수비수보다 명백히 앞선 오프사이드! (권장: 🚩 오프사이드 확정)`,
+                  maxTime: 4.2
+                });
+              }
+            } else {
+              this.audio.playWhistle('foul');
+              this.northLinesman.raiseFlag('OFFSIDE!', 3.0);
+              this.stadium.showOffsideLaser(this.pendingOffsideLineX, 3.0);
+              this.showBanner('🚩 OFFSIDE! (오프사이드 반칙)', `${p.nameLabel} 최종 수비수보다 앞서 있었습니다!`, 'banner-yellow', 2.4);
+              this.commentary.announce(`아, 선심의 깃발이 올라갑니다! ${p.starName} 선수의 오프사이드가 선언됩니다!`, 'high');
+              this.enterFreeKickSetup('AWAY', p.position.clone());
+              return;
+            }
           }
 
           if (this.ball.ownerId && this.ball.ownerId !== p.id) {
@@ -3050,8 +4392,15 @@ export class Game {
 
         // GOAL SCORED!
         const scoringTeam: 'HOME' | 'AWAY' = bx > 0 ? 'HOME' : 'AWAY';
-        if (scoringTeam === 'HOME') this.homeScore++;
-        else this.awayScore++;
+        if (scoringTeam === 'HOME') {
+          this.homeScore++;
+        } else {
+          this.awayScore++;
+          if (this.userRole === 'GOALKEEPER') {
+            this.gkSaveStreak = 0;
+            this.updateRoleHUD();
+          }
+        }
 
         const scorer = this.players.find((p) => p.id === this.ball.lastKickerId);
         const scorerName = scorer ? `${scorer.teamConfig.flag} ${scorer.nameLabel}` : scoringTeam;
@@ -3191,6 +4540,14 @@ export class Game {
     } else if (this.matchState === 'VAR_REVIEW') {
       this.camPosTarget.set(this.referee.position.x, 3.2, this.referee.position.z + 5.5);
       this.camLookTarget.set(this.referee.position.x, 1.8, this.referee.position.z);
+    } else if (this.matchState === 'REF_VAR_DECISION') {
+      const focus = this.pendingRefIncident?.position || this.ball.position;
+      this.camPosTarget.set(
+        THREE.MathUtils.clamp(focus.x - 5.5, -54, 54),
+        6.4,
+        THREE.MathUtils.clamp(focus.z + 11.5, -36, 36)
+      );
+      this.camLookTarget.set(focus.x, 1.3, focus.z);
     } else if (this.matchState === 'FOUL_CINEMATIC' && this.activeFoul) {
       const focus = this.activeFoul.foulPosition;
       this.camPosTarget.set(focus.x - 4.5, 6.2, focus.z + 10.5);
@@ -3212,6 +4569,33 @@ export class Game {
       const dirX = this.setPieceTeam === 'HOME' ? 1 : -1;
       this.camPosTarget.set(this.ball.position.x - dirX * 9.2, 3.6, 0);
       this.camLookTarget.set(this.ball.position.x + dirX * 12, 1.8, this.setPieceAimZ * 0.35);
+    } else if (this.cameraMode === 'GK_BEHIND') {
+      const gk = this.getHomeGoalkeeper();
+      const gkZ = gk ? gk.position.z : 0;
+      const ballFar = this.ball.position.x > 8;
+      const camY = ballFar ? 6.4 : 3.55;
+      const camX = ballFar ? -Stadium.HALF_LENGTH - 7.2 : -Stadium.HALF_LENGTH - 5.4;
+      this.camPosTarget.set(camX, camY, THREE.MathUtils.clamp(gkZ * 0.55, -5.5, 5.5));
+      this.camLookTarget.set(
+        Math.max(-Stadium.HALF_LENGTH + 14, this.ball.position.x * 0.85),
+        ballFar ? 1.5 : 1.15,
+        this.ball.position.z * 0.72
+      );
+    } else if (this.cameraMode === 'REF_FOLLOW') {
+      const rp = this.referee.position;
+      const toBall = new THREE.Vector3(this.ball.position.x - rp.x, 0, this.ball.position.z - rp.z);
+      if (toBall.lengthSq() > 0.1) toBall.normalize();
+      else toBall.set(0, 0, -1);
+      this.camPosTarget.set(
+        THREE.MathUtils.clamp(rp.x - toBall.x * 8.5, -56, 56),
+        4.6,
+        THREE.MathUtils.clamp(rp.z - toBall.z * 8.5, -37, 37)
+      );
+      this.camLookTarget.set(
+        rp.x * 0.35 + this.ball.position.x * 0.65,
+        1.35,
+        rp.z * 0.35 + this.ball.position.z * 0.65
+      );
     } else if (this.cameraMode === 'THIRD_PERSON') {
       const targetPlayer =
         this.net.role === 'GUEST' && this.controlledPlayer2
@@ -3252,9 +4636,24 @@ export class Game {
   }
 
   public cycleCameraMode(): CameraMode {
+    if (this.userRole === 'GOALKEEPER') {
+      if (this.cameraMode === 'GK_BEHIND') this.cameraMode = 'BROADCAST';
+      else if (this.cameraMode === 'BROADCAST') this.cameraMode = 'WIDE';
+      else this.cameraMode = 'GK_BEHIND';
+      this.updateRoleHUD();
+      return this.cameraMode;
+    }
+    if (this.userRole === 'REFEREE') {
+      if (this.cameraMode === 'BROADCAST') this.cameraMode = 'REF_FOLLOW';
+      else if (this.cameraMode === 'REF_FOLLOW') this.cameraMode = 'WIDE';
+      else this.cameraMode = 'BROADCAST';
+      this.updateRoleHUD();
+      return this.cameraMode;
+    }
     if (this.cameraMode === 'BROADCAST') this.cameraMode = 'THIRD_PERSON';
     else if (this.cameraMode === 'THIRD_PERSON') this.cameraMode = 'WIDE';
     else this.cameraMode = 'BROADCAST';
+    this.updateRoleHUD();
     return this.cameraMode;
   }
 
@@ -3619,6 +5018,21 @@ export class Game {
   private updateRefereeStatusHUD(): void {
     const refEl = document.getElementById('hud-ref-status');
     if (!refEl) return;
+
+    if (this.userRole === 'REFEREE') {
+      if (this.matchState === 'REF_VAR_DECISION') {
+        refEl.textContent = `📺 VAR 온필드 판독 중 • 평점 ${this.refRating.toFixed(1)}/10`;
+      } else if (this.pendingRefIncident) {
+        refEl.textContent = `🚨 판정 대기 중! (${this.pendingRefIncident.timeRemaining.toFixed(1)}s) • 평점 ${this.refRating.toFixed(1)}`;
+      } else {
+        const distTag =
+          this.referee.currentDistanceToBall >= 6 && this.referee.currentDistanceToBall <= 17.5
+            ? '시야 GOOD'
+            : '거리 조절';
+        refEl.textContent = `👨‍⚖️ YOU ${this.referee.currentDistanceToBall.toFixed(1)}m (${distTag}) • 평점 ${this.refRating.toFixed(1)}`;
+      }
+      return;
+    }
 
     if (this.matchState === 'VAR_REVIEW') {
       refEl.textContent = `📺 주심 VAR 온필드 리뷰 판독 중`;

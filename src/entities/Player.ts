@@ -543,6 +543,8 @@ export class Player {
   public headerDir: THREE.Vector3 = new THREE.Vector3();
   public diveTimer: number = 0;
   public diveDirZ: number = 0;
+  public diveHeightLevel: number = 0.5; // 0 = low ground dive, 0.5 = mid, 1.0 = high top-corner dive
+  public gkCatchTimer: number = 0;
   public gkSaveCooldown: number = 0;
 
   // Skill Move & Celebration & Throw-in & Dash Burst States
@@ -1188,11 +1190,23 @@ export class Player {
     }
   }
 
-  public triggerGKDive(dirZ: number): void {
-    if (this.diveTimer <= 0) {
-      this.diveTimer = 0.75;
+  public triggerGKDive(dirZ: number, heightLevel: number = 0.5): boolean {
+    if (this.diveTimer <= 0 && this.fallenTimer <= 0) {
+      this.diveTimer = 0.72;
       this.diveDirZ = dirZ;
+      this.diveHeightLevel = THREE.MathUtils.clamp(heightLevel, 0, 1);
+      this.gkCatchTimer = 0;
+      return true;
     }
+    return false;
+  }
+
+  public triggerGKCatch(): boolean {
+    if (this.diveTimer <= 0 && this.gkCatchTimer <= 0 && this.fallenTimer <= 0) {
+      this.gkCatchTimer = 0.52;
+      return true;
+    }
+    return false;
   }
 
   public getEffectiveSpeedMultiplier(isSprinting: boolean): number {
@@ -1219,6 +1233,7 @@ export class Player {
     if (this.skillCooldown > 0) this.skillCooldown = Math.max(0, this.skillCooldown - dt);
     if (this.kickAnimTimer > 0) this.kickAnimTimer = Math.max(0, this.kickAnimTimer - dt);
     if (this.gkSaveCooldown > 0) this.gkSaveCooldown = Math.max(0, this.gkSaveCooldown - dt);
+    if (this.gkCatchTimer > 0) this.gkCatchTimer = Math.max(0, this.gkCatchTimer - dt);
 
     // Stamina drain / recovery
     const moveSpd = Math.hypot(this.velocity.x, this.velocity.z);
@@ -1256,14 +1271,29 @@ export class Player {
       return;
     }
 
-    // GK Horizontal Dive
+    // GK Horizontal / Vertical Dive
     if (this.diveTimer > 0) {
       this.diveTimer = Math.max(0, this.diveTimer - dt);
-      this.position.z += this.diveDirZ * 9.5 * dt;
-      this.position.z = THREE.MathUtils.clamp(this.position.z, -7.2, 7.2);
-      this.bodyGroup.rotation.z = -this.diveDirZ * 1.15;
-      this.bodyGroup.position.y = Math.sin((this.diveTimer / 0.75) * Math.PI) * 0.75;
+      const diveProg = 1 - this.diveTimer / 0.72;
+      const arc = Math.sin(diveProg * Math.PI);
+      if (this.diveDirZ !== 0) {
+        this.position.z += this.diveDirZ * 10.4 * dt;
+        this.position.z = THREE.MathUtils.clamp(this.position.z, -7.2, 7.2);
+        this.bodyGroup.rotation.z = -this.diveDirZ * 1.18;
+        this.bodyGroup.position.y = arc * (0.45 + this.diveHeightLevel * 0.95);
+        this.leftArm.rotation.x = -Math.PI * 0.85;
+        this.rightArm.rotation.x = -Math.PI * 0.85;
+        this.leftArm.rotation.z = -0.25;
+        this.rightArm.rotation.z = 0.25;
+      } else {
+        // High central jump save / tip over crossbar
+        this.bodyGroup.rotation.z = 0;
+        this.bodyGroup.position.y = arc * (0.85 + this.diveHeightLevel * 0.8);
+        this.leftArm.rotation.x = -Math.PI * 0.94;
+        this.rightArm.rotation.x = -Math.PI * 0.94;
+      }
       this.group.position.copy(this.position);
+      this.bodyGroup.rotation.y = this.facingAngle;
       this.syncIndicators();
       return;
     } else {
@@ -1366,6 +1396,14 @@ export class Player {
         // Hold ball overhead with both hands
         this.leftArm.rotation.x = -Math.PI * 0.85;
         this.rightArm.rotation.x = -Math.PI * 0.85;
+      } else if (this.gkCatchTimer > 0) {
+        // Goalkeeper Catch / Punch Stance: gloves raised & extended forward
+        const cArc = Math.sin((this.gkCatchTimer / 0.52) * Math.PI);
+        this.bodyGroup.position.y = Math.max(this.bodyGroup.position.y, cArc * 0.48);
+        this.leftArm.rotation.x = -Math.PI * 0.62;
+        this.rightArm.rotation.x = -Math.PI * 0.62;
+        this.leftArm.rotation.z = 0.22;
+        this.rightArm.rotation.z = -0.22;
       }
 
       if (this.kickAnimTimer > 0) {

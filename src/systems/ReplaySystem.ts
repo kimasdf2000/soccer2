@@ -53,11 +53,42 @@ export class ReplaySystem {
     }
   }
 
+  public getFrameCount(): number {
+    return this.frames.length;
+  }
+
   public startPlayback(): boolean {
     if (this.frames.length < 15) return false;
     this.isPlaying = true;
     this.playbackIndex = 0;
     return true;
+  }
+
+  /**
+   * Starts a looping slow-motion VAR replay focusing on the most recent ~70 frames (~2.3s).
+   */
+  public startVarPlayback(): boolean {
+    if (this.frames.length < 8) return false;
+    this.isPlaying = true;
+    this.playbackIndex = Math.max(0, this.frames.length - 72);
+    return true;
+  }
+
+  public updateVarPlayback(
+    dt: number,
+    ball: WorldCupBall,
+    players: Player[],
+    referee: Referee
+  ): void {
+    if (!this.isPlaying || this.frames.length === 0) return;
+    const startIdx = Math.max(0, this.frames.length - 72);
+    // ~0.42x slow-motion loop so Referee can inspect contact / dive / offside
+    this.playbackIndex += dt * 12.5;
+    if (this.playbackIndex >= this.frames.length) {
+      this.playbackIndex = startIdx;
+    }
+    const idx = Math.min(this.frames.length - 1, Math.floor(this.playbackIndex));
+    this.applyFrame(this.frames[idx], ball, players, referee);
   }
 
   /**
@@ -81,7 +112,16 @@ export class ReplaySystem {
       return false;
     }
 
-    const f = this.frames[idx];
+    this.applyFrame(this.frames[idx], ball, players, referee);
+    return true;
+  }
+
+  private applyFrame(
+    f: ReplayFrame,
+    ball: WorldCupBall,
+    players: Player[],
+    referee: Referee
+  ): void {
     ball.position.copy(f.ballPos);
     ball.mesh.quaternion.copy(f.ballQuat);
     ball.syncMesh();
@@ -102,7 +142,5 @@ export class ReplaySystem {
       p.bodyGroup.rotation.y = snap.facing;
       p.bodyGroup.rotation.z = snap.diveTimer > 0 ? -snap.diveDirZ * 1.1 : 0;
     }
-
-    return true;
   }
 }

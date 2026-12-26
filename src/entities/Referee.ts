@@ -26,6 +26,11 @@ export class Referee {
   private animPhase: number = 0;
   private whistlePulseTimer: number = 0;
 
+  // User-Controlled Referee Mode State
+  public isUserControlled: boolean = false;
+  public advantageSignalTimer: number = 0;
+  public sprayAnimTimer: number = 0;
+
   // Card / Foul Presentation State
   public isRunningToFoul: boolean = false;
   public isShowingCard: boolean = false;
@@ -239,6 +244,14 @@ export class Referee {
     this.whistlePulseTimer = 0.75;
   }
 
+  public triggerAdvantageVisual(): void {
+    this.advantageSignalTimer = 1.65;
+  }
+
+  public triggerSprayVisual(): void {
+    this.sprayAnimTimer = 1.15;
+  }
+
   public resetPosition(x: number = 0, z: number = -11): void {
     this.position.set(x, 0, z);
     this.velocity.set(0, 0, 0);
@@ -247,7 +260,92 @@ export class Referee {
     this.activeCardType = 'NONE';
     this.handCardMesh.visible = false;
     this.rightArm.rotation.set(0, 0, 0);
+    this.leftArm.rotation.set(0, 0, 0);
     this.group.position.copy(this.position);
+  }
+
+  /**
+   * User-Controlled Referee Locomotion & Signals:
+   * Lets the player sprint across the pitch, maintain sightlines, wave Advantage, or spray foam!
+   */
+  public updateUserControl(
+    dt: number,
+    moveVec: THREE.Vector2,
+    isSprinting: boolean,
+    ballPos: THREE.Vector3,
+    cameraMode: string = 'BROADCAST'
+  ): void {
+    this.isRunningToFoul = false;
+    this.isShowingCard = false;
+    this.handCardMesh.visible = false;
+
+    if (this.advantageSignalTimer > 0) {
+      this.advantageSignalTimer = Math.max(0, this.advantageSignalTimer - dt);
+    }
+    if (this.sprayAnimTimer > 0) {
+      this.sprayAnimTimer = Math.max(0, this.sprayAnimTimer - dt);
+    }
+
+    let moveWorldX = moveVec.x;
+    let moveWorldZ = moveVec.y;
+    if (cameraMode === 'REF_FOLLOW') {
+      // In REF_FOLLOW, camera sits behind referee looking toward the ball
+      const toBall = new THREE.Vector2(ballPos.x - this.position.x, ballPos.z - this.position.z);
+      if (toBall.lengthSq() > 0.01) {
+        toBall.normalize();
+        const rightX = -toBall.y;
+        const rightZ = toBall.x;
+        moveWorldX = toBall.x * (-moveVec.y) + rightX * moveVec.x;
+        moveWorldZ = toBall.y * (-moveVec.y) + rightZ * moveVec.x;
+      }
+    }
+
+    const baseSpd = isSprinting ? 13.6 : 8.4;
+    if (moveVec.lengthSq() > 0.02) {
+      const lerpF = isSprinting ? dt * 16 : dt * 11;
+      this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, moveWorldX * baseSpd, lerpF);
+      this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, moveWorldZ * baseSpd, lerpF);
+    } else {
+      this.velocity.multiplyScalar(0.75);
+    }
+
+    this.position.addScaledVector(this.velocity, dt);
+    this.position.x = THREE.MathUtils.clamp(this.position.x, -Stadium.HALF_LENGTH + 2.0, Stadium.HALF_LENGTH - 2.0);
+    this.position.z = THREE.MathUtils.clamp(this.position.z, -Stadium.HALF_WIDTH + 1.5, Stadium.HALF_WIDTH - 1.5);
+
+    this.currentDistanceToBall = Math.hypot(this.position.x - ballPos.x, this.position.z - ballPos.z);
+
+    const speed = Math.hypot(this.velocity.x, this.velocity.z);
+    if (speed > 2.2) {
+      this.facingAngle = Math.atan2(this.velocity.x, this.velocity.z);
+    } else {
+      this.facingAngle = Math.atan2(ballPos.x - this.position.x, ballPos.z - this.position.z);
+    }
+
+    this.animateLocomotion(dt);
+
+    // Highlight ground ring when controlled by user
+    const ringMat = this.refRing.material as THREE.MeshBasicMaterial;
+    ringMat.color.setHex(0x00e5ff);
+    ringMat.opacity = 0.88;
+
+    if (this.advantageSignalTimer > 0) {
+      // Classic FIFA Advantage gesture: both arms extended forward!
+      this.leftArm.rotation.x = -Math.PI * 0.52;
+      this.rightArm.rotation.x = -Math.PI * 0.52;
+      this.updateOverheadBadge('🙌 PLAY ON! (어드밴티지)', '#059669', '#ffffff');
+    } else if (this.sprayAnimTimer > 0) {
+      this.rightArm.rotation.x = -Math.PI * 0.32;
+      this.updateOverheadBadge('💨 SPRAY 9.15m!', '#38bdf8', '#0f172a');
+    } else if (this.whistlePulseTimer > 0) {
+      this.updateOverheadBadge('📢 WHISTLE!', '#facc15', '#0f172a');
+    } else {
+      this.updateOverheadBadge('👨‍⚖️ YOU (주심)', '#0284c7', '#ffffff');
+    }
+
+    this.updateWhistleWave(dt);
+    this.group.position.copy(this.position);
+    this.bodyGroup.rotation.y = this.facingAngle;
   }
 
   /**
@@ -260,6 +358,9 @@ export class Referee {
     this.isShowingCard = false;
     this.handCardMesh.visible = false;
     this.rightArm.rotation.x *= 0.85;
+    const ringMat = this.refRing.material as THREE.MeshBasicMaterial;
+    ringMat.color.setHex(0xd4ff00);
+    ringMat.opacity = 0.65;
     this.updateOverheadBadge('👨‍⚖️ REF (심판)', 'rgba(15, 23, 42, 0.85)', '#d4ff00');
 
     // Choose diagonal observation offset (~11.5m from ball)

@@ -51,6 +51,8 @@ export type GameMode =
 
 export type DifficultyLevel = 'EASY' | 'NORMAL' | 'HARD' | 'LEGEND';
 
+export type UserPlayRole = 'PLAYER' | 'GOALKEEPER' | 'REFEREE';
+
 export type ControllerSlot = 'NONE' | 'P1' | 'P2';
 
 export type CoopPlayMode = 'SOLO' | 'LOCAL_COOP' | 'ONLINE_COOP';
@@ -65,6 +67,7 @@ export type MatchState =
   | 'KICKOFF'
   | 'PLAYING'
   | 'VAR_REVIEW'
+  | 'REF_VAR_DECISION'
   | 'FOUL_CINEMATIC'
   | 'FREE_KICK_SETUP'
   | 'FREE_KICK_PLAY'
@@ -78,9 +81,29 @@ export type MatchState =
   | 'FULL_TIME'
   | 'TROPHY_CELEBRATION';
 
-export type CameraMode = 'BROADCAST' | 'THIRD_PERSON' | 'WIDE';
+export type CameraMode = 'BROADCAST' | 'THIRD_PERSON' | 'WIDE' | 'GK_BEHIND' | 'REF_FOLLOW';
 
 export type CardType = 'NONE' | 'YELLOW' | 'SECOND_YELLOW_RED' | 'DIRECT_RED';
+
+export type RefIncidentKind = 'FOUL' | 'SIMULATION' | 'OFFSIDE';
+
+export interface PendingRefIncident {
+  id: number;
+  kind: RefIncidentKind;
+  offenderId: string;
+  offenderTeam: 'HOME' | 'AWAY';
+  victimId: string;
+  position: THREE.Vector3;
+  isPenaltyBox: boolean;
+  recommendedCard: CardType;
+  advantageRecommended: boolean;
+  summaryKo: string;
+  varClueKo: string;
+  timeRemaining: number;
+  maxTime: number;
+  offsideLineX?: number;
+  varReviewed: boolean;
+}
 
 export interface FoulDecision {
   offenderId: string;
@@ -103,6 +126,7 @@ export interface MatchSettings {
   gameMode: GameMode;
   difficulty?: DifficultyLevel;
   coopMode?: CoopPlayMode;
+  playRole?: UserPlayRole;
 }
 
 export interface ReplayActorSnapshot {

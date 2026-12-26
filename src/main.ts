@@ -2,7 +2,7 @@ import { Game } from './Game';
 import { TEAMS } from './entities/Player';
 import { WORLD_CUP_BALLS, WorldCupBall } from './entities/WorldCupBall';
 import { getRoomCodeFromUrl } from './systems/CoopNetwork';
-import { CoopPlayMode, DifficultyLevel, GameMode, TacticalStance, WorldCupBallId } from './types';
+import { CoopPlayMode, DifficultyLevel, GameMode, TacticalStance, UserPlayRole, WorldCupBallId } from './types';
 
 const BALL_ORDER: WorldCupBallId[] = [
   'trionda_26',
@@ -22,13 +22,36 @@ window.addEventListener('DOMContentLoaded', () => {
   let selectedGameMode: GameMode = 'EXHIBITION';
   let selectedDifficulty: DifficultyLevel = 'NORMAL';
   let selectedCoopMode: CoopPlayMode = 'SOLO';
+  let selectedPlayRole: UserPlayRole = 'PLAYER';
 
   const localCoopGuide = document.getElementById('local-coop-guide');
   const onlineCoopPanel = document.getElementById('online-coop-panel');
   const coopNetStatus = document.getElementById('coop-net-status');
+  const roleDescEl = document.getElementById('play-role-desc');
+
+  const ROLE_DESC_HTML: Record<UserPlayRole, string> = {
+    PLAYER:
+      '⚽ <b>선수 모드</b>: 국가대표 필드 플레이어를 직접 조작해 패스·드리블·헤딩·슈팅으로 득점합니다.',
+    GOALKEEPER:
+      '🧤 <b>골키퍼 모드</b>: 골대 뒤 백뷰 시점 + 슈팅 예상 링! 좌/우/상/하 다이빙(Space/J), 캐치/펀칭(K), 자동정렬(L), 스위퍼 돌진(Shift), 2배속 대기스킵 지원!',
+    REFEREE:
+      '👨‍⚖️ <b>심판(주심) 모드</b>: 직접 경기장을 뛰며 파울·어드밴티지·옐로/레드카드·시뮬레이션 간파·VAR 슬로우모션 판독·배니싱 스프레이·오프사이드 판정 & 10점 평점에 도전합니다!'
+  };
 
   const syncControlGroupsUI = () => {
     selectedCoopMode = game.coopMode;
+    selectedPlayRole = game.userRole;
+
+    // Sync Role buttons in Lobby & Pause Modal
+    document
+      .querySelectorAll('#play-role-group .seg-btn, #pause-role-group .seg-btn')
+      .forEach((b) => {
+        const r = (b as HTMLElement).dataset.role as UserPlayRole | undefined;
+        b.classList.toggle('active', r === selectedPlayRole);
+      });
+    if (roleDescEl) {
+      roleDescEl.innerHTML = ROLE_DESC_HTML[selectedPlayRole];
+    }
 
     // Sync Difficulty buttons in Lobby & Pause Modal
     document
@@ -124,6 +147,21 @@ window.addEventListener('DOMContentLoaded', () => {
       selectedTeamSize = (sz === 5 || sz === 11 ? sz : 7) as 5 | 7 | 11;
     });
   });
+
+  document
+    .querySelectorAll('#play-role-group .seg-btn, #pause-role-group .seg-btn')
+    .forEach((btn) => {
+      btn.addEventListener('click', () => {
+        game.audio.unlock();
+        const role = ((btn as HTMLElement).dataset.role || 'PLAYER') as UserPlayRole;
+        selectedPlayRole = role;
+        game.setUserRole(role, true);
+        if (game.isPaused) {
+          game.setPaused(true);
+        }
+        syncControlGroupsUI();
+      });
+    });
 
   document
     .querySelectorAll('#difficulty-group .seg-btn, #pause-difficulty-group .seg-btn')
@@ -355,7 +393,8 @@ window.addEventListener('DOMContentLoaded', () => {
       halfDurationSec: 180,
       gameMode: selectedGameMode,
       difficulty: selectedDifficulty,
-      coopMode: selectedCoopMode
+      coopMode: selectedCoopMode,
+      playRole: selectedPlayRole
     });
     lobbyModal.classList.add('hidden');
     game.setPaused(false);
@@ -441,6 +480,35 @@ window.addEventListener('DOMContentLoaded', () => {
 
   document.getElementById('btn-quick-ball')?.addEventListener('click', cycleBall);
   document.getElementById('hud-ball-name')?.addEventListener('click', cycleBall);
+
+  document.getElementById('hud-role-status')?.addEventListener('click', () => {
+    game.audio.unlock();
+    selectedPlayRole = game.cycleUserRole();
+    syncControlGroupsUI();
+  });
+
+  document.getElementById('btn-gk-fastfwd')?.addEventListener('click', () => {
+    game.audio.unlock();
+    game.toggleGkFastForward();
+  });
+
+  document.querySelectorAll('#referee-decision-panel .ref-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      game.audio.unlock();
+      const action = (btn as HTMLElement).dataset.refCall as
+        | 'ADVANTAGE'
+        | 'FOUL_NONE'
+        | 'YELLOW'
+        | 'RED'
+        | 'SIMULATION'
+        | 'VAR'
+        | 'RESUME'
+        | undefined;
+      if (action) {
+        game.handleRefereeDecision(action);
+      }
+    });
+  });
 
   document.getElementById('hud-diff-status')?.addEventListener('click', () => {
     game.audio.unlock();
@@ -546,7 +614,9 @@ window.addEventListener('DOMContentLoaded', () => {
     const labelMap = {
       BROADCAST: '🎥 중계뷰',
       THIRD_PERSON: '🎥 3인칭뷰',
-      WIDE: '🎥 와이드뷰'
+      WIDE: '🎥 와이드뷰',
+      GK_BEHIND: '🎥 골키퍼뷰',
+      REF_FOLLOW: '🎥 주심뷰'
     };
     camBtn.textContent = labelMap[mode];
   });
